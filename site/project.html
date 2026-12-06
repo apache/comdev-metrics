@@ -660,15 +660,25 @@
                 return c;
             });
 
+            // Early in the month a few days of data say little about the whole
+            // month, so the running month is left out of the fit until it has
+            // MIN_DAYS_FOR_PARTIAL days. The line is still drawn across the
+            // whole chart.
+            const MIN_DAYS_FOR_PARTIAL = 10;
+            const today = new Date();
+            const runningKey = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}`;
+            const fitN = (allMonths[n - 1][0] === runningKey && today.getDate() < MIN_DAYS_FOR_PARTIAL)
+                && n > 2 ? n - 1 : n;
+
             let sumX = 0, sumY = 0, sumXY = 0, sumX2 = 0;
-            for (let i = 0; i < n; i++) {
+            for (let i = 0; i < fitN; i++) {
                 sumX += i;
                 sumY += values[i];
                 sumXY += i * values[i];
                 sumX2 += i * i;
             }
-            const slope = (n * sumXY - sumX * sumY) / (n * sumX2 - sumX * sumX);
-            const intercept = (sumY - slope * sumX) / n;
+            const slope = (fitN * sumXY - sumX * sumY) / (fitN * sumX2 - sumX * sumX);
+            const intercept = (sumY - slope * sumX) / fitN;
 
             // Map to pixel Y: 0→bottom(184), maxCount→top(4). Chart=200px, bars max 180px.
             const yForVal = (v) => 184 - (v / maxCount) * 180;
