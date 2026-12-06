@@ -45,7 +45,8 @@ def test_fetch_prs_reports_errors(monkeypatch):
     monkeypatch.setattr(GA.httpx, "get", boom)
     errors = []
     GA._fetch_github_prs("apache", "x", datetime(2025, 1, 1, tzinfo=UTC), errors=errors)
-    assert len(errors) == 1
+    # One error for each of the two passes (open, then closed).
+    assert len(errors) == 2
 
 
 def test_fetchers_work_without_errors_list(monkeypatch):
@@ -103,6 +104,7 @@ def test_git_failed_fetch_is_retried_same_day(monkeypatch, config):
 
 def test_git_refresh_failure_keeps_old_date(monkeypatch, config):
     CACHE.save_cache("proj", {
+        "_schema": GA.SCHEMA_VERSION,
         "_fetched_at": OLD, "repos_data": {"r1": {"2026-09": {"commits": 5}}},
     }, config, "git")
     monkeypatch.setattr(GA, "_aggregate_github_monthly",
@@ -115,6 +117,7 @@ def test_git_refresh_failure_keeps_old_date(monkeypatch, config):
 
 def test_git_refresh_success_updates_date(monkeypatch, config):
     CACHE.save_cache("proj", {
+        "_schema": GA.SCHEMA_VERSION,
         "_fetched_at": OLD, "repos_data": {"r1": {"2026-09": {"commits": 5}}},
     }, config, "git")
     monkeypatch.setattr(GA, "_aggregate_github_monthly",

@@ -163,6 +163,24 @@
         </div>
     </div>
 
+    <div class="section" id="community-section" style="display:none">
+        <h2>Contributors and Pull Requests</h2>
+        <p id="community-note" style="font-size:0.85rem;color:#666;margin-bottom:0.8rem"></p>
+        <table id="community-table">
+            <thead><tr>
+                <th>Measure</th>
+                <th style="text-align:right">Last full month</th>
+                <th style="text-align:right">Change</th>
+                <th style="width:140px">12 months</th>
+            </tr></thead>
+            <tbody></tbody>
+        </table>
+        <p style="font-size:0.8rem;color:#666;margin-top:0.8rem">
+            These are counts, not a score. The current month is partial and shown lighter.
+            <a href="about.html#community-measures">How each measure is defined</a>.
+        </p>
+    </div>
+
     <div class="section" id="releases-section" style="display:none">
         <h2>Recent Releases</h2>
         <table id="releases-table">
@@ -300,6 +318,7 @@
                     .sort(([_,a],[__,b]) => b.localeCompare(a));
 
                 document.getElementById('stat-releases').textContent = recentReleases.length;
+                lastStableRelease = latestStableRelease(projectReleases);
 
                 if (recentReleases.length > 0) {
                     const relSection = document.getElementById('releases-section');
@@ -345,6 +364,7 @@
                         ${totals.prs_merged !== undefined ? `<div class="stat-card"><div class="number">${totals.prs_merged||0}</div><div class="label">PRs Merged</div></div>` : ''}
                     `;
                     document.getElementById('git-stats').innerHTML = statsHtml;
+                    renderCommunity(git.community, git.vcs);
 
                     // Repos table (like mailing lists)
                     const gitTbody = document.querySelector('#git-repos-table tbody');
@@ -454,6 +474,125 @@
             document.getElementById('error').style.display = 'block';
             document.getElementById('error').textContent = `Error: ${e.message}`;
         }
+    }
+
+    let lastStableRelease = null;
+
+    // Newest release whose name does not look like a pre-release.
+    function latestStableRelease(releases) {
+        const pre = /(alpha|beta|[-. ]rc\d*|snapshot|preview|milestone|[-. ]m\d+\b)/i;
+        const dates = Object.entries(releases)
+            .filter(([name]) => !pre.test(name))
+            .map(([, date]) => date)
+            .sort();
+        return dates.length ? dates[dates.length - 1] : null;
+    }
+
+    function fmtDuration(hours) {
+        if (hours === null || hours === undefined) return '—';
+        return hours >= 48 ? `${(hours / 24).toFixed(1)} days` : `${hours.toFixed(1)} hours`;
+    }
+
+    // One row: label, definition, latest value, change, sparkline.
+    // values: {month: number|null}. fmt formats one value. higherIsBetter
+    // is null when neither direction is good or bad.
+    function communityRow(label, help, months, values, fmt, partial) {
+        const complete = months.filter(m => m !== partial);
+        const latestMonth = complete[complete.length - 1];
+        const priorMonth = complete[complete.length - 2];
+        const latest = values[latestMonth];
+        const prior = values[priorMonth];
+        let change = '—';
+        if (latest !== null && latest !== undefined && prior !== null && prior !== undefined) {
+            const d = latest - prior;
+            change = (d > 0 ? '+' : d < 0 ? '−' : '±') + fmt(Math.abs(d)).replace(/^−/, '');
+        }
+        const nums = months.map(m => values[m]).filter(v => v !== null && v !== undefined);
+        const max = Math.max(...nums, 0.0001);
+        const bars = months.map(m => {
+            const v = values[m];
+            const h = (v === null || v === undefined) ? 0 : Math.max(2, (v / max) * 28);
+            const style = `height:${h}px;${m === partial ? 'opacity:0.4;' : ''}`;
+            const shown = (v === null || v === undefined) ? 'no data' : fmt(v);
+            return `<div class="bar" style="${style}" title="${m}: ${shown}"></div>`;
+        }).join('');
+        const row = document.createElement('tr');
+        row.innerHTML = `
+            <td>${label}<div style="font-size:0.75rem;color:#888">${help}</div></td>
+            <td style="text-align:right">${latest === null || latest === undefined ? '—' : fmt(latest)}</td>
+            <td style="text-align:right;color:#666">${change}</td>
+            <td><div class="sparkline">${bars}</div></td>`;
+        return row;
+    }
+
+    function communitySingleRow(label, help, text) {
+        const row = document.createElement('tr');
+        row.innerHTML = `
+            <td>${label}<div style="font-size:0.75rem;color:#888">${help}</div></td>
+            <td style="text-align:right">${text}</td><td></td><td></td>`;
+        return row;
+    }
+
+    function renderCommunity(community, vcs) {
+        if (!community || !community.months) return;
+        const months = community.months;
+        const partial = community.partial_month;
+        const c = community.contributors || {};
+        const pr = community.pull_requests;
+        const tbody = document.querySelector('#community-table tbody');
+        tbody.innerHTML = '';
+        const int = v => String(Math.round(v));
+        const pct = v => `${(v * 100).toFixed(0)}%`;
+        const days = v => `${v.toFixed(1)} days`;
+
+        tbody.appendChild(communityRow('Active contributors',
+            'People with at least one commit in the month.', months, c.active || {}, int, partial));
+        if (c.new && Object.values(c.new).some(v => v !== null)) {
+            tbody.appendChild(communityRow('New contributors',
+                `People whose first commit we have seen falls in the month (history from ${c.history_start}).`,
+                months, c.new, int, partial));
+        }
+        if (c.concentration && Object.values(c.concentration).some(v => v !== null)) {
+            tbody.appendChild(communityRow('Commit concentration',
+                '1 divided by the number of committers means an even split. 1 means one person made every commit.',
+                months, c.concentration, v => v.toFixed(3), partial));
+        }
+        if (c.sustained !== null && c.sustained !== undefined) {
+            tbody.appendChild(communitySingleRow('Sustained contributors',
+                'People with at least 5 commits in the last 12 months.', String(c.sustained)));
+        }
+        if (c.absence_factor !== null && c.absence_factor !== undefined) {
+            tbody.appendChild(communitySingleRow('Contributor absence factor',
+                'Fewest people who together made half of the last 12 months of commits.', String(c.absence_factor)));
+        }
+        if (pr) {
+            tbody.appendChild(communityRow('Open pull requests',
+                'Pull requests still open at the end of the month. Drafts are left out.',
+                months, pr.open_at_end || {}, int, partial));
+            tbody.appendChild(communityRow('Median age of open pull requests',
+                'Median days open, for pull requests open at the end of the month.',
+                months, pr.median_open_age_days || {}, days, partial));
+            tbody.appendChild(communityRow('Stale pull requests',
+                `Share of open pull requests that have been open ${pr.stale_days} days or more.`,
+                months, pr.stale_share || {}, pct, partial));
+            tbody.appendChild(communityRow('Median time to merge',
+                'Median time from opening to merge, for pull requests merged in the month.',
+                months, pr.median_hours_to_merge || {}, fmtDuration, partial));
+        }
+        if (lastStableRelease) {
+            const ago = Math.floor((Date.now() - new Date(lastStableRelease).getTime()) / 86400000);
+            tbody.appendChild(communitySingleRow('Days since last release',
+                'Days since the newest release that is not an alpha, beta, release candidate or snapshot.',
+                `${ago} (${lastStableRelease})`));
+        }
+
+        const notes = [];
+        if (vcs === 'svn') notes.push('Pull request measures are not available for Subversion projects.');
+        if (!c.concentration || Object.values(c.concentration).every(v => v === null)) {
+            notes.push('Some measures appear after the next full data collection.');
+        }
+        document.getElementById('community-note').textContent = notes.join(' ');
+        document.getElementById('community-section').style.display = 'block';
     }
 
     function showChart(list, domain, cutoffStr) {

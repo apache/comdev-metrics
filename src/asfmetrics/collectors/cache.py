@@ -97,8 +97,16 @@ def load_cache(project: str, config: dict, collector_name: str) -> dict | None:
         return None
 
 
-def save_cache(project: str, cache_data: dict, config: dict, collector_name: str) -> None:
+def save_cache(
+    project: str,
+    cache_data: dict,
+    config: dict,
+    collector_name: str,
+    indent: int | None = 2,
+) -> None:
     """Save collected data to the project cache.
+
+    ``indent=None`` writes compact JSON, for caches that hold many records.
 
     The file is written to a temporary name in the same directory and then
     renamed over the real one. A crash mid-write leaves the old cache
@@ -108,7 +116,10 @@ def save_cache(project: str, cache_data: dict, config: dict, collector_name: str
     tmp_path = cache_path.with_name(f".{cache_path.name}.tmp")
     try:
         with open(tmp_path, "w", encoding='utf-8') as f:
-            json.dump(cache_data, f, indent=2)
+            if indent is None:
+                json.dump(cache_data, f, separators=(",", ":"))
+            else:
+                json.dump(cache_data, f, indent=indent)
         os.replace(tmp_path, cache_path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)

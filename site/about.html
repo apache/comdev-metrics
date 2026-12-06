@@ -142,6 +142,35 @@
         <h3>Releases</h3>
         <p>Releases in the past 12 months, from the ASF release catalog. Each release is counted once per component it was published for.</p>
 
+        <h3 id="community-measures">Contributors and Pull Requests</h3>
+        <p>Counts, not a score. The definitions follow the ones used by the
+        <a href="https://www.russellspitzer.com/iceberg-community-health/index.html">Iceberg</a> and
+        <a href="https://pmcfadin.github.io/cassandra-project-health/index.html">Cassandra</a>
+        project health sites, and <a href="https://chaoss.community/">CHAOSS</a> where one exists.
+        Bot commits and draft pull requests are left out of every measure. All data is public.</p>
+        <ul>
+            <li><strong>Active contributors</strong> — people with at least one commit in the month.</li>
+            <li><strong>New contributors</strong> — people whose first commit we have seen falls in the
+            month. We only hold history from when collection began, so someone who was quiet for a long
+            time and returns can count as new. The count becomes more accurate as history builds up.
+            The first month of history is not shown, because everyone would look new.</li>
+            <li><strong>Commit concentration</strong> — the sum of each person's squared share of the
+            month's commits. 1 divided by the number of committers means an even split; 1 means one
+            person made every commit.</li>
+            <li><strong>Sustained contributors</strong> — people with at least 5 commits in the last 12 months.</li>
+            <li><strong>Contributor absence factor</strong> — the fewest people who together made half of
+            the last 12 months of commits. A low number means the project depends on few people.</li>
+            <li><strong>Open pull requests</strong> — pull requests still open at the end of the month.</li>
+            <li><strong>Median age of open pull requests</strong> — median days open, for those pull requests.</li>
+            <li><strong>Stale pull requests</strong> — the share of those that have been open 28 days or more.</li>
+            <li><strong>Median time to merge</strong> — median time from opening to merge, for pull
+            requests merged in the month.</li>
+            <li><strong>Days since last release</strong> — days since the newest release that is not an
+            alpha, beta, release candidate or snapshot.</li>
+        </ul>
+        <p>The current month is partial, so its numbers are shown lighter and are not used for
+        the change figure. Pull request measures need GitHub, so Subversion-only projects do not have them.</p>
+
         <h3>Activity Trends</h3>
         <p>A deterministic classification of quarter-over-quarter trends. Compares the two
         most recent full quarters (excluding the current partial month) for both mailing list

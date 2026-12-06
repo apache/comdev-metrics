@@ -1,0 +1,280 @@
+"""Contributor and pull request health metrics.
+
+Pure functions: they take the cached per-repo data and return numbers, with
+no network access and no file access. The definitions follow the ones used
+by the Iceberg and Cassandra project health sites, and CHAOSS where one
+exists (https://chaoss.community/).
+
+Inputs
+------
+repos_data: {repo: {"YYYY-MM": {"commits": n, "committer_list": [...],
+             "author_commits": {author: n}}}}
+prs:        {repo: {number: {"c": created, "m": merged, "x": closed, "d": 1}}}
+            Times are ISO strings such as "2026-10-01T12:00:00Z". "m", "x"
+            and "d" are left out when they do not apply.
+
+Everything here ignores bots and draft pull requests, because the collector
+already left them out of the commit data and marks drafts in the PR data.
+"""
+
+from datetime import UTC, datetime
+from statistics import median
+
+STALE_DAYS = 28
+SUSTAINED_COMMITS = 5
+ABSENCE_SHARE = 0.5
+
+
+# --- Time helpers ---
+
+def parse_time(value: str | None) -> datetime | None:
+    """Parse an ISO time string such as 2026-10-01T12:00:00Z. None if unusable."""
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def month_range(start: str, end: str) -> list[str]:
+    """Return every YYYY-MM from start to end, inclusive."""
+    y, m = int(start[:4]), int(start[5:7])
+    ey, em = int(end[:4]), int(end[5:7])
+    months = []
+    while (y, m) <= (ey, em):
+        months.append(f"{y}-{m:02d}")
+        m += 1
+        if m > 12:
+            y, m = y + 1, 1
+    return months
+
+
+def month_end(month: str, now: datetime) -> datetime:
+    """Return the instant a month ends, or ``now`` for the month still running."""
+    y, m = int(month[:4]), int(month[5:7])
+    y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    end = datetime(y, m, 1, tzinfo=UTC)
+    return min(end, now)
+
+
+def _round(value: float | None, digits: int = 1) -> float | None:
+    return None if value is None else round(value, digits)
+
+
+# --- Pull request counts per month ---
+
+def pr_monthly_counts(pr_records: dict) -> dict[str, dict]:
+    """Count pull requests per month for one repo.
+
+    Returns {month: {prs_opened, prs_merged, prs_closed, draft_prs}}.
+    Opened is counted in the month the PR was created, merged in the month it
+    was merged, closed (without a merge) in the month it was closed. Drafts
+    are counted apart and left out of the other three.
+    """
+    counts: dict[str, dict] = {}
+
+    def bucket(month: str) -> dict:
+        return counts.setdefault(month, {
+            "prs_opened": 0, "prs_merged": 0, "prs_closed": 0, "draft_prs": 0,
+        })
+
+    for rec in pr_records.values():
+        created = rec.get("c") or ""
+        if len(created) < 7:
+            continue
+        if rec.get("d"):
+            bucket(created[:7])["draft_prs"] += 1
+            continue
+        bucket(created[:7])["prs_opened"] += 1
+        if rec.get("m"):
+            bucket(rec["m"][:7])["prs_merged"] += 1
+        elif rec.get("x"):
+            bucket(rec["x"][:7])["prs_closed"] += 1
+    return counts
+
+
+# --- Contributors ---
+
+def _author_counts(month_data: dict) -> dict[str, int] | None:
+    """Commits per author for one month, or None if only names were stored."""
+    counts = month_data.get("author_commits")
+    return counts if isinstance(counts, dict) else None
+
+
+def _authors(month_data: dict) -> set[str]:
+    counts = _author_counts(month_data)
+    if counts is not None:
+        return set(counts)
+    return set(month_data.get("committer_list", []))
+
+
+def absence_factor(commit_counts: dict[str, int], share: float = ABSENCE_SHARE) -> int | None:
+    """Smallest number of people whose commits reach ``share`` of all commits.
+
+    A low number means the project depends on few people. None if no commits.
+    """
+    total = sum(commit_counts.values())
+    if total <= 0:
+        return None
+    running = 0
+    for i, n in enumerate(sorted(commit_counts.values(), reverse=True), 1):
+        running += n
+        if running >= share * total:
+            return i
+    return len(commit_counts)
+
+
+def concentration(commit_counts: dict[str, int]) -> float | None:
+    """Concentration of commits among the people who committed.
+
+    The sum of squared commit shares. 1/N means an even split among N people,
+    1.0 means one person made every commit. None if no commits.
+    """
+    total = sum(commit_counts.values())
+    if total <= 0:
+        return None
+    return sum((n / total) ** 2 for n in commit_counts.values())
+
+
+def contributor_metrics(repos_data: dict, months: list[str]) -> dict:
+    """Contributor numbers per month for the whole project (all repos together).
+
+    ``months`` are the months to report. First-seen dates use every month in
+    ``repos_data``, so they get more accurate as the cache keeps older months.
+    """
+    # Merge repos: per month, commits per author across the project.
+    per_month_counts: dict[str, dict[str, int]] = {}
+    per_month_names: dict[str, set[str]] = {}
+    has_counts: dict[str, bool] = {}
+    for monthly in repos_data.values():
+        for month, data in monthly.items():
+            per_month_names.setdefault(month, set()).update(_authors(data))
+            counts = _author_counts(data)
+            if counts is None:
+                if data.get("commits", 0) > 0:
+                    has_counts[month] = False
+                continue
+            has_counts.setdefault(month, True)
+            merged = per_month_counts.setdefault(month, {})
+            for author, n in counts.items():
+                merged[author] = merged.get(author, 0) + n
+
+    history = sorted(m for m, names in per_month_names.items() if names)
+    history_start = history[0] if history else None
+
+    first_seen: dict[str, str] = {}
+    for month in history:
+        for author in per_month_names[month]:
+            first_seen.setdefault(author, month)
+
+    active, new, conc = {}, {}, {}
+    for month in months:
+        names = per_month_names.get(month, set())
+        active[month] = len(names)
+        # The first month of history would count everyone as new.
+        if history_start is None or month <= history_start:
+            new[month] = None
+        else:
+            new[month] = sum(1 for a in names if first_seen.get(a) == month)
+        if has_counts.get(month) is False:
+            conc[month] = None
+        else:
+            conc[month] = _round(concentration(per_month_counts.get(month, {})), 3)
+
+    # Window-wide numbers need counts from every month that has commits.
+    window_counts: dict[str, int] = {}
+    complete = True
+    for month in months:
+        if has_counts.get(month) is False:
+            complete = False
+        for author, n in per_month_counts.get(month, {}).items():
+            window_counts[author] = window_counts.get(author, 0) + n
+
+    sustained = absence = None
+    if complete and window_counts:
+        sustained = sum(1 for n in window_counts.values() if n >= SUSTAINED_COMMITS)
+        absence = absence_factor(window_counts)
+
+    return {
+        "active": active,
+        "new": new,
+        "concentration": conc,
+        "sustained": sustained,
+        "absence_factor": absence,
+        "history_start": history_start,
+    }
+
+
+# --- Pull requests ---
+
+def pr_health_metrics(prs: dict, months: list[str], now: datetime | None = None) -> dict:
+    """Pull request health per month for the whole project.
+
+    For each month: how many PRs were open when it ended, their median age in
+    days, the share that were at least STALE_DAYS old, and the median hours
+    from opening to merge for PRs merged that month.
+    """
+    now = now or datetime.now(UTC)
+
+    parsed = []
+    for repo_prs in prs.values():
+        for rec in repo_prs.values():
+            if rec.get("d"):
+                continue
+            created = parse_time(rec.get("c"))
+            if created is None:
+                continue
+            merged = parse_time(rec.get("m"))
+            closed = merged or parse_time(rec.get("x"))
+            parsed.append((created, merged, closed))
+
+    open_at_end, median_age, stale_share, median_merge, merged_n = {}, {}, {}, {}, {}
+    for month in months:
+        end = month_end(month, now)
+        ages = [
+            (end - created).total_seconds() / 86400
+            for created, _merged, closed in parsed
+            if created < end and (closed is None or closed >= end)
+        ]
+        open_at_end[month] = len(ages)
+        median_age[month] = _round(median(ages)) if ages else None
+        stale_share[month] = (
+            _round(sum(1 for a in ages if a >= STALE_DAYS) / len(ages), 3) if ages else None
+        )
+
+        hours = [
+            (merged - created).total_seconds() / 3600
+            for created, merged, _closed in parsed
+            if merged is not None and merged.strftime("%Y-%m") == month
+        ]
+        merged_n[month] = len(hours)
+        median_merge[month] = _round(median(hours)) if hours else None
+
+    return {
+        "open_at_end": open_at_end,
+        "median_open_age_days": median_age,
+        "stale_share": stale_share,
+        "median_hours_to_merge": median_merge,
+        "merged_n": merged_n,
+        "stale_days": STALE_DAYS,
+    }
+
+
+def compute_community(
+    repos_data: dict,
+    prs: dict | None,
+    start_month: str,
+    end_month: str,
+    now: datetime | None = None,
+) -> dict:
+    """Build the ``community`` block written next to each project's git data."""
+    months = month_range(start_month, end_month)
+    result = {
+        "months": months,
+        "partial_month": end_month,
+        "contributors": contributor_metrics(repos_data, months),
+    }
+    if prs is not None:
+        result["pull_requests"] = pr_health_metrics(prs, months, now)
+    return result

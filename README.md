@@ -59,9 +59,10 @@ uv run pytest -v
 4. **Discovers** all mailing lists per project via Pony Mail Foal `preferences.json`
 5. **Collects** per-list message stats for a 12-month rolling window (with aggressive caching — past months are never re-fetched)
 6. **Collects** Git/VCS activity per project (commits, committers, PRs opened/merged) via GitHub API or SVN log
-7. **Classifies** project activity trends via deterministic quarter-over-quarter analysis (Sharp Decline / Declining / Dormant)
-8. **Writes** everything to a JSON data store (`site/data/`)
-9. **Publishes** a static HTML + JS dashboard with:
+7. **Measures** contributor and pull request health (new and sustained contributors, commit concentration, open and stale pull requests, time to merge) from the same GitHub data, with no extra API cost beyond one pass over open pull requests
+8. **Classifies** project activity trends via deterministic quarter-over-quarter analysis (Sharp Decline / Declining / Dormant)
+9. **Writes** everything to a JSON data store (`site/data/`)
+10. **Publishes** a static HTML + JS dashboard with:
    - **Overview**: community growth, releases, mailing list activity rankings, all projects table
    - **Activity Trends**: projects flagged as declining or dormant, with methodology and thresholds
    - **Per-project pages**: mailing lists, git repos, releases, community growth, trend badges
@@ -81,6 +82,11 @@ Data is aggressively cached to minimize API calls:
   - Mailing lists: `site/data/_cache/mailing_lists/<project>.json`
   - Git activity: `site/data/_cache/git/<project>.json`
 - **Force refresh:** Use `--force-refresh` to clear all caches and re-fetch everything.
+- **Cache layout version:** git caches carry a `_schema` number. A cache from an older
+  layout is rebuilt with one full 12-month fetch the next time git collection runs, then
+  updates incrementally as before. If that rebuild fails, the old cache is kept and served.
+- **Refresh start:** an incremental git refresh starts at the first day of the month of the
+  last fetch, because months are replaced whole.
 
 On a typical weekly run mid-month, the mailing list phase completes in seconds
 (cache hits from prior runs) instead of making hundreds of API calls.
@@ -133,6 +139,7 @@ comdev-metrics/
 │   ├── cli.py              # Entry point — orchestrates all phases
 │   ├── config.py           # Config loading (YAML, multi-path lookup)
 │   ├── trends.py           # Deterministic activity trend classification
+│   ├── community.py        # Contributor and pull request health measures (pure functions)
 │   ├── collectors/
 │   │   ├── cache.py                 # Shared caching utilities (load/save/invalidate)
 │   │   ├── mailing_lists.py         # Pony Mail Foal API + caching
