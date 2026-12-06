@@ -168,6 +168,7 @@
     <div class="section" id="git-section" style="display:none">
         <h2>Git/VCS Activity (12 Months)</h2>
         <div class="stats-bar" id="git-stats" style="margin-bottom:1rem"></div>
+        <p id="git-excluded" style="display:none;font-size:0.85rem;color:#666;margin:-0.5rem 0 1rem 0"></p>
         <table id="git-repos-table">
             <thead><tr><th>Repository</th><th style="text-align:right">Commits</th><th style="text-align:right">Committers</th><th style="width:100px">Trend</th></tr></thead>
             <tbody></tbody>
@@ -381,6 +382,7 @@
                         ${totals.prs_merged !== undefined ? `<div class="stat-card"><div class="number">${totals.prs_merged||0}</div><div class="label">PRs Merged</div></div>` : ''}
                     `;
                     document.getElementById('git-stats').innerHTML = statsHtml;
+                    renderExcluded(git.excluded);
                     renderCommunity(git.community, git.vcs);
 
                     // Repos table (like mailing lists)
@@ -566,6 +568,20 @@
             'Median time from the first message to the first reply from someone else, for threads that were answered in the month.',
             months, series(r => r.median_hours_to_reply), fmtDuration, partial));
         block.style.display = 'block';
+    }
+
+    // One line saying what the commit and pull request counts leave out.
+    // Shown only for GitHub projects, and only when something was left out.
+    function renderExcluded(excluded) {
+        const el = document.getElementById('git-excluded');
+        const bots = excluded ? (excluded.bot_commits || 0) : 0;
+        const drafts = excluded ? (excluded.draft_prs || 0) : 0;
+        const parts = [];
+        if (bots > 0) parts.push(`${bots.toLocaleString()} bot commit${bots === 1 ? '' : 's'}`);
+        if (drafts > 0) parts.push(`${drafts.toLocaleString()} draft pull request${drafts === 1 ? '' : 's'}`);
+        if (parts.length === 0) { el.style.display = 'none'; return; }
+        el.textContent = `Left out of these counts (last 12 months): ${parts.join(' and ')}.`;
+        el.style.display = 'block';
     }
 
     function communitySingleRow(label, help, text) {
