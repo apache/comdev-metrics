@@ -60,11 +60,14 @@ def test_widen_timespan(given, expected):
 # --- _normalize_sender ---------------------------------------------------
 
 @pytest.mark.parametrize("raw,expected", [
-    ('"Jane Doe" <Jane@Example.org>', "jane@example.org"),
+    ('"Jane Doe" <Jane@Example.org>', "jane doe|jane@example.org"),
     ("jane@example.org", "jane@example.org"),
+    ("<jane@example.org>", "jane@example.org"),
     ("Jane Doe", "jane doe"),
-    ('"rbowen (via GitHub)" <git@apache.org>', "rbowen"),
-    ("rbowen (via github) <git@apache.org>", "rbowen"),
+    ('"rbowen (via GitHub)" <git@apache.org>', "gh:rbowen"),
+    ("rbowen (via github) <git@apache.org>", "gh:rbowen"),
+    ('"Daniel Weeks via dev" <de...@iceberg.apache.org>', "via:daniel weeks"),
+    ("Daniel Weeks via dev <dev@iceberg.apache.org>", "via:daniel weeks"),
     ("", None),
     (None, None),
     ("   ", None),
@@ -76,6 +79,32 @@ def test_normalize_sender(raw, expected):
 def test_github_relay_ignores_shared_address():
     a = ML._normalize_sender('"alice (via GitHub)" <git@apache.org>')
     b = ML._normalize_sender('"bob (via GitHub)" <git@apache.org>')
+    assert a != b
+
+
+def test_list_rewritten_senders_are_different_people():
+    """Everyone rewritten to the list's address must not count as one person."""
+    a = ML._normalize_sender('"Ann Lee via dev" <de...@iceberg.apache.org>')
+    b = ML._normalize_sender('"Bo Chan via dev" <de...@iceberg.apache.org>')
+    assert a != b
+
+
+def test_same_person_via_list_is_one_participant():
+    a = ML._normalize_sender('"Ann Lee via dev" <de...@iceberg.apache.org>')
+    b = ML._normalize_sender('"ANN LEE via dev" <de...@iceberg.apache.org>')
+    assert a == b
+
+
+def test_shortened_addresses_do_not_merge_different_people():
+    """Pony Mail shortens addresses, so ch...@gmail.com can be two people."""
+    a = ML._normalize_sender('"Chris Park" <ch...@gmail.com>')
+    b = ML._normalize_sender('"Chuck Wu" <ch...@gmail.com>')
+    assert a != b
+
+
+def test_github_name_and_list_name_do_not_collide():
+    a = ML._normalize_sender('"alice (via GitHub)" <git@apache.org>')
+    b = ML._normalize_sender('"alice via dev" <dev@x.apache.org>')
     assert a != b
 
 
@@ -103,6 +132,19 @@ def test_participants_by_month_skips_bad_entries():
 def test_participants_by_month_handles_none_and_empty():
     assert ML._participants_by_month(None) == {}
     assert ML._participants_by_month([]) == {}
+
+
+def test_participants_by_month_counts_list_rewritten_senders_apart():
+    """The dev@iceberg case: 3 people behind one rewritten list address."""
+    shared = "de...@iceberg.apache.org"
+    emails = [
+        {"from": f'"Ann Lee via dev" <{shared}>', "epoch": _epoch(2026, 11)},
+        {"from": f'"Bo Chan via dev" <{shared}>', "epoch": _epoch(2026, 11)},
+        {"from": f'"Cy Diaz via dev" <{shared}>', "epoch": _epoch(2026, 11)},
+        {"from": f'"Ann Lee via dev" <{shared}>', "epoch": _epoch(2026, 11, 20)},
+        {"from": '"Dee Fox" <df...@gmail.com>', "epoch": _epoch(2026, 11)},
+    ]
+    assert ML._participants_by_month(emails) == {"2026-11": 4}
 
 
 def test_participants_by_month_dedupes_github_and_plain_username():

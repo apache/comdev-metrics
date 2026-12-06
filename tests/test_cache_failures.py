@@ -132,6 +132,7 @@ def test_git_refresh_success_updates_date(monkeypatch, config):
 
 def _ml_cache(config, lists):
     CACHE.save_cache("proj", {
+        "_schema": ML.SCHEMA_VERSION,
         "_fetched_at": OLD, "_project": "proj", "_domain": "proj.apache.org",
         "lists": {
             f"{n}@proj.apache.org": {

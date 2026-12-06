@@ -123,6 +123,29 @@
         <p>Monthly message volume per list. All lists with traffic in the past 12 months
         are shown. Covers dev@, user@, issues@, commits@, and other project-specific lists.</p>
 
+        <h3 id="reply-measures">Replies</h3>
+        <p>For each list, how quickly threads get a first reply. The definitions follow the
+        <a href="https://www.russellspitzer.com/iceberg-community-health/index.html">Iceberg</a> and
+        <a href="https://pmcfadin.github.io/cassandra-project-health/index.html">Cassandra</a>
+        project health sites. Only message dates and senders are used, never message text.</p>
+        <ul>
+            <li><strong>Threads started</strong> — threads whose first message was sent in the month (UTC).</li>
+            <li><strong>Unanswered threads</strong> — the share of those threads with no reply from
+            someone other than the person who started it, by the end of that month. A reply that
+            arrives the next month does not count, so a thread begun on the last day of a month is
+            likely to show as unanswered.</li>
+            <li><strong>Median time to first reply</strong> — for threads that were answered in the
+            month, the median time from the first message to the first reply.</li>
+        </ul>
+        <p>Busy months can have messages that the archive does not return. A month is left blank
+        when more than one in five of its threads cannot be judged for that reason. A reply to a
+        thread older than the data we fetch can look like a new thread, so threads whose subject
+        starts with "Re:" are left out.</p>
+        <p>Participants are counted by display name and address together, which is how the archive
+        counts them. Messages that mailing list software rewrites to "Name via dev" share the
+        list's own address, so those senders are told apart by name. Someone who writes under two
+        display names counts twice.</p>
+
         <h3>Git/VCS Activity</h3>
         <p>Per-repository commit counts and unique committers (monthly). For GitHub repos,
         also tracks pull requests opened, merged, and closed. SVN projects use remote

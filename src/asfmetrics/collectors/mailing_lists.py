@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 import re
 import httpx
 
+from asfmetrics import replies as REPLIES
 from asfmetrics.collectors import cache as CACHE
 
 
@@ -33,6 +34,13 @@ ACTIVITY_THRESHOLD = "12M"  # Full year — trends need context beyond a single 
 
 
 _COLLECTOR_NAME = "mailing_lists"
+
+# Bump when the cache layout or the way its numbers are made changes in a
+# way old months cannot be corrected for. A cache from an older layout is
+# rebuilt with one full fetch, and kept if that rebuild fails.
+#   2: participants counted by name and address (list-rewritten senders
+#      were merged into one person); per-month reply numbers added
+SCHEMA_VERSION = 2
 
 # Max concurrent per-month numparts requests to the Pony Mail API. Kept
 # deliberately low (4) to stay a polite consumer of a shared community API
@@ -73,26 +81,34 @@ EMAILS_CAP_THRESHOLD = 500
 # The underlying human is the leading token before the wrapper.
 _VIA_GITHUB_RE = re.compile(r"\s*\(via GitHub\)\s*", re.IGNORECASE)
 
+# Matches the " via dev" suffix that mailing list software adds when it
+# rewrites a sender to get past DMARC checks, e.g.
+#   "Daniel Weeks via dev" <dev@iceberg.apache.org>
+# The address is then the list's own, shared by every such sender.
+_VIA_LIST_RE = re.compile(r"\s+via\s+[\w.-]+\s*$", re.IGNORECASE)
+
 
 def _normalize_sender(raw_from: str) -> str | None:
     """Reduce a raw ``emails[].from`` value to a stable participant key.
 
     - Strips display-name quoting and the surrounding ``<addr>``.
     - Collapses ``"name (via GitHub)"`` relayed senders to the underlying
-      username, so ``rbowen (via GitHub)`` and ``rbowen`` count as one
-      participant (GitHub relays ARE real people acting through GitHub).
-    - Prefers the email address when present (most stable identity);
-      otherwise falls back to the cleaned display name.
+      username, so every message relayed for one person is one participant.
+    - Collapses ``"Name via dev"`` rewritten senders to the name, because
+      their address is the list's own and says nothing about the person.
+    - Otherwise keys on the display name AND the address. Pony Mail shortens
+      addresses (``ch...@gmail.com``), so the address alone would merge
+      different people. This matches how Pony Mail counts distinct senders
+      itself (its ``numparts``).
 
     Returns a lowercased key, or None if nothing usable is found.
 
     Known limitation (accepted, Sep 2026): the same human who posts both
-    via a GitHub relay (keyed on username) AND via direct email (keyed on
+    via a relay (keyed on name) AND via direct email (keyed on name and
     address) counts as two distinct participants, because there is no
-    reliable username->email mapping in the archive payload. Building such
-    a map across 10k+ participants over 300+ projects is not feasible, so
-    we accept modest over-counting. On GitHub-heavy lists the same person
-    rarely does both in a month, so the effect is small.
+    reliable mapping between them in the archive payload. Pony Mail's own
+    count does the same. A person who writes under two display names also
+    counts twice.
     """
     if not raw_from:
         return None
@@ -114,8 +130,16 @@ def _normalize_sender(raw_from: str) -> str | None:
     # git@apache.org / *@github.com), so the username in the display name
     # is the real identity — key on that.
     if is_via_github and name:
-        return name.lower()
+        return f"gh:{name.lower()}"
 
+    # Same for list-rewritten senders: the address is the list's.
+    if _VIA_LIST_RE.search(name):
+        name = _VIA_LIST_RE.sub("", name).strip().strip('"').strip()
+        if name:
+            return f"via:{name.lower()}"
+
+    if addr and name:
+        return f"{name.lower()}|{addr}"
     if addr:
         return addr
     return name.lower() or None
@@ -404,6 +428,36 @@ def _fetch_current_month_stats_checked(
     return _request_list_stats(list_name, domain, base_url, timespan="2M", quick=False)
 
 
+def _replies_in_window(stats: dict, first_month: str) -> dict:
+    """Reply numbers per month from a full-window ``stats.json`` reply.
+
+    Only months from ``first_month`` on are kept, to bound the cache size.
+    """
+    found = REPLIES.reply_metrics(
+        stats.get("thread_struct"), stats.get("emails"), _normalize_sender
+    )
+    return {m: v for m, v in found.items() if m >= first_month}
+
+
+def _merge_replies(list_data: dict, stats: dict) -> None:
+    """Fold a 2-month refresh into the cached reply numbers.
+
+    A thread's month is the month of its first message, and a 2-month fetch
+    cuts off threads begun before it. So only the previous and the current
+    month are taken from it. Earlier months stay as they were.
+    """
+    now = datetime.now(UTC)
+    year, month = (now.year, now.month - 1) if now.month > 1 else (now.year - 1, 12)
+    previous = f"{year}-{month:02d}"
+    found = REPLIES.reply_metrics(
+        stats.get("thread_struct"), stats.get("emails"), _normalize_sender
+    )
+    cached = list_data.setdefault("replies_by_month", {})
+    for m, values in found.items():
+        if m >= previous:
+            cached[m] = values
+
+
 def collect_mailing_list_stats(
     project: str, config: dict,
     mail_domain_map: dict[str, str] | None = None,
@@ -447,7 +501,10 @@ def collect_mailing_list_stats(
 
     # Check cache
     cache = CACHE.load_cache(project, config, _COLLECTOR_NAME)
-    # current_month = CACHE.current_month_str()
+    old_cache = None
+    if cache and cache.get("_schema", 1) < SCHEMA_VERSION:
+        # An older layout: rebuild it below. Keep it to fall back on.
+        old_cache, cache = cache, None
 
     if cache and CACHE.cache_is_current(cache):
         # Cache is fresh — return directly without any API calls
@@ -495,6 +552,7 @@ def collect_mailing_list_stats(
                     base_url, skip=refreshed,
                 )
                 list_data["participants_by_month"] = cached_parts
+                _merge_replies(list_data, stats)
                 # Update totals from the full month range
                 list_data["messages"] = sum(
                     v for k, v in cached_months.items()
@@ -517,10 +575,13 @@ def collect_mailing_list_stats(
 
         return _build_result_from_cache(project, domain, timespan, cache)
 
-    # No cache — full fetch
+    # No cache (or an older layout) — full fetch
     # Discover all lists for this domain from preferences
     all_domain_lists = discover_lists(base_url)
     project_lists = list(all_domain_lists.get(domain, {}).keys())
+    if old_cache and not project_lists:
+        # Discovery failed or found nothing: do not rebuild blind.
+        return _build_result_from_cache(project, domain, timespan, old_cache)
 
     # If we can't discover, fall back to conventional names
     if not project_lists:
@@ -528,6 +589,7 @@ def collect_mailing_list_stats(
 
     active_lists = []
     cache_lists = {}
+    rebuild_failed = False
 
     for list_name in project_lists:
         # Fetch one month wider than the reporting window so the emails[]
@@ -535,7 +597,9 @@ def collect_mailing_list_stats(
         # _widen_timespan_one_month). active_months is full history either
         # way; only the emails[] coverage matters here.
         fetch_span = _widen_timespan_one_month(timespan)
-        stats = collect_list_stats(list_name, domain, base_url, fetch_span)
+        stats, request_ok = _request_list_stats(list_name, domain, base_url, fetch_span)
+        if not request_ok:
+            rebuild_failed = True
         if stats:
             list_id = f"{list_name}@{domain}"
             active_months = stats.get("active_months", {})
@@ -562,15 +626,22 @@ def collect_mailing_list_stats(
                 "threads": stats.get("no_threads", 0),
                 "active_months": active_months,
                 "participants_by_month": pbm,
+                "replies_by_month": _replies_in_window(stats, cutoff),
             }
             active_lists.append(list_entry)
             cache_lists[list_id] = list_entry
+
+    if old_cache and (rebuild_failed or not active_lists):
+        # A request failed during the rebuild. The old cache is complete for
+        # what it holds; a partial rebuild would replace it with less.
+        return _build_result_from_cache(project, domain, timespan, old_cache)
 
     if not active_lists:
         return None
 
     # Save cache
     cache_data = {
+        "_schema": SCHEMA_VERSION,
         "_fetched_at": datetime.now(UTC).strftime("%Y-%m-%d"),
         "_project": project,
         "_domain": domain,
@@ -631,6 +702,10 @@ def _build_result_from_cache(
             "participants_peak_month": max(recent_parts.values(), default=0),
             "threads": list_data.get("threads", 0),
             "active_months": recent_months,
+            "replies_by_month": {
+                k: v for k, v in list_data.get("replies_by_month", {}).items()
+                if k >= cutoff
+            },
         })
 
     if not active_lists:

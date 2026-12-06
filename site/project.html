@@ -130,7 +130,7 @@
     <div class="section">
         <h2>Mailing List Activity (12 Months)</h2>
         <table id="lists-table">
-            <thead><tr><th>List</th><th>Messages</th><th title="Distinct senders over the last 12 months (GitHub relays keyed by username; see docs)">Participants</th><th>Monthly Trend</th></tr></thead>
+            <thead><tr><th>List</th><th>Messages</th><th title="Distinct senders by display name and address, as the archive counts them (GitHub relays and &quot;via dev&quot; rewrites are keyed by name; see About)">Participants</th><th>Monthly Trend</th></tr></thead>
             <tbody></tbody>
         </table>
     </div>
@@ -139,6 +139,21 @@
         <h2 id="chart-title">dev@ — Monthly Messages</h2>
         <div id="chart-wrapper" style="position:relative;height:200px"><div class="chart-container" id="chart"></div></div>
         <div class="chart-labels" id="chart-labels"></div>
+        <div id="replies-block" style="display:none;margin-top:1.2rem">
+            <table id="replies-table">
+                <thead><tr>
+                    <th>Replies</th>
+                    <th style="text-align:right">Last full month</th>
+                    <th style="text-align:right">Change</th>
+                    <th style="width:140px">12 months</th>
+                </tr></thead>
+                <tbody></tbody>
+            </table>
+            <p style="font-size:0.8rem;color:#666;margin-top:0.6rem">
+                A thread belongs to the month its first message was sent.
+                <a href="about.html#reply-measures">How replies are measured</a>.
+            </p>
+        </div>
     </div>
 
     <div class="section" id="git-section" style="display:none">
@@ -525,6 +540,40 @@
         return row;
     }
 
+    // Reply numbers for one mailing list: unanswered share, time to first
+    // reply, threads started. A month is left blank when too many of its
+    // messages could not be read to judge its threads.
+    function renderReplies(replies, months) {
+        const block = document.getElementById('replies-block');
+        const tbody = document.querySelector('#replies-table tbody');
+        tbody.innerHTML = '';
+        const usable = m => {
+            const r = replies[m];
+            if (!r || r.threads === 0) return null;
+            return r.skipped / (r.threads + r.skipped) <= 0.2 ? r : null;
+        };
+        const have = months.filter(m => usable(m));
+        if (have.length === 0) { block.style.display = 'none'; return; }
+
+        const partial = months[months.length - 1];
+        const series = fn => Object.fromEntries(months.map(m => {
+            const r = usable(m);
+            return [m, r ? fn(r) : null];
+        }));
+        const pct = v => `${(v * 100).toFixed(0)}%`;
+
+        tbody.appendChild(communityRow('Threads started',
+            'Threads whose first message was sent in the month.',
+            months, series(r => r.threads), v => String(Math.round(v)), partial));
+        tbody.appendChild(communityRow('Unanswered threads',
+            'Share of those threads with no reply from someone else by the end of the month.',
+            months, series(r => r.unanswered / r.threads), pct, partial));
+        tbody.appendChild(communityRow('Median time to first reply',
+            'Median time from the first message to the first reply from someone else, for threads that were answered in the month.',
+            months, series(r => r.median_hours_to_reply), fmtDuration, partial));
+        block.style.display = 'block';
+    }
+
     function communitySingleRow(label, help, text) {
         const row = document.createElement('tr');
         row.innerHTML = `
@@ -614,6 +663,8 @@
             allMonths.push([key, months[key] || 0]);
             cursor.setMonth(cursor.getMonth() + 1);
         }
+
+        renderReplies(list.replies_by_month || {}, allMonths.map(([m]) => m));
 
         // Parallel participant series (distinct senders per month)
         const partsSeries = allMonths.map(([m]) => partsByMonth[m] || 0);

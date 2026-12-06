@@ -60,9 +60,10 @@ uv run pytest -v
 5. **Collects** per-list message stats for a 12-month rolling window (with aggressive caching — past months are never re-fetched)
 6. **Collects** Git/VCS activity per project (commits, committers, PRs opened/merged) via GitHub API or SVN log
 7. **Measures** contributor and pull request health (new and sustained contributors, commit concentration, open and stale pull requests, time to merge) from the same GitHub data, with no extra API cost beyond one pass over open pull requests
-8. **Classifies** project activity trends via deterministic quarter-over-quarter analysis (Sharp Decline / Declining / Dormant)
-9. **Writes** everything to a JSON data store (`site/data/`)
-10. **Publishes** a static HTML + JS dashboard with:
+8. **Measures** mailing list replies (threads started, unanswered share, time to first reply) from the thread data the archive already returns
+9. **Classifies** project activity trends via deterministic quarter-over-quarter analysis (Sharp Decline / Declining / Dormant)
+10. **Writes** everything to a JSON data store (`site/data/`)
+11. **Publishes** a static HTML + JS dashboard with:
    - **Overview**: community growth, releases, mailing list activity rankings, all projects table
    - **Activity Trends**: projects flagged as declining or dormant, with methodology and thresholds
    - **Per-project pages**: mailing lists, git repos, releases, community growth, trend badges
@@ -85,6 +86,9 @@ Data is aggressively cached to minimize API calls:
 - **Cache layout version:** git caches carry a `_schema` number. A cache from an older
   layout is rebuilt with one full 12-month fetch the next time git collection runs, then
   updates incrementally as before. If that rebuild fails, the old cache is kept and served.
+- **Mailing list cache version:** mailing list caches also carry a `_schema` number. An
+  older cache is rebuilt with one full fetch (this corrects participant counts for past
+  months), and kept if the rebuild fails.
 - **Refresh start:** an incremental git refresh starts at the first day of the month of the
   last fetch, because months are replaced whole.
 
@@ -140,6 +144,7 @@ comdev-metrics/
 │   ├── config.py           # Config loading (YAML, multi-path lookup)
 │   ├── trends.py           # Deterministic activity trend classification
 │   ├── community.py        # Contributor and pull request health measures (pure functions)
+│   ├── replies.py          # Mailing list reply measures (pure functions)
 │   ├── collectors/
 │   │   ├── cache.py                 # Shared caching utilities (load/save/invalidate)
 │   │   ├── mailing_lists.py         # Pony Mail Foal API + caching
