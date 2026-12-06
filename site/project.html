@@ -63,8 +63,12 @@
         .trend-line {
             stroke: #ff6600;
             stroke-width: 2;
-            stroke-dasharray: 6 3;
             opacity: 0.7;
+        }
+        /* The stretch of a line that is not a full month of measurement. */
+        .trend-line-estimate {
+            stroke-dasharray: 2 4;
+            stroke-linecap: round;
         }
         .chart-bar {
             flex: 1; background: #d45500; border-radius: 3px 3px 0 0;
@@ -139,6 +143,11 @@
         <h2 id="chart-title">dev@ — Monthly Messages</h2>
         <div id="chart-wrapper" style="position:relative;height:200px"><div class="chart-container" id="chart"></div></div>
         <div class="chart-labels" id="chart-labels"></div>
+        <p id="chart-estimate-note" style="display:none;font-size:0.8rem;color:#666;margin-top:0.4rem">
+            The running month is not finished. Hatched bar: the expected message total, from its pace so far
+            and the last three months. Dotted orange line: the trend of complete months, continued.
+            The participants line stops at the last complete month, because distinct people cannot be estimated from part of a month.
+        </p>
         <div id="replies-block" style="display:none;margin-top:1.2rem">
             <table id="replies-table">
                 <thead><tr>
@@ -231,11 +240,9 @@
         document.title = `${id} — ASF Community Metrics`;
         document.getElementById('project-title').textContent = `Apache ${id.charAt(0).toUpperCase() + id.slice(1)}`;
 
-        // 12-month cutoff for trend context
+        // 12-month cutoff for trend context: the same month, one year back (UTC).
         const now = new Date();
-        const yearAgo = new Date(now);
-        yearAgo.setMonth(yearAgo.getMonth() - 12);
-        const cutoffStr = `${yearAgo.getFullYear()}-${String(yearAgo.getMonth()+1).padStart(2,'0')}`;
+        const cutoffStr = `${now.getUTCFullYear() - 1}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
 
         try {
             // Load mailing list data
@@ -259,16 +266,11 @@
                     // Build full month range (fill gaps with 0)
                     let quarterTotal = 0;
                     const recentMonths = [];
-                    const sparkStart = new Date(cutoffStr + '-01');
-                    const sparkNow = new Date();
-                    const sparkCursor = new Date(sparkStart);
-                    while (sparkCursor <= sparkNow) {
-                        const key = `${sparkCursor.getFullYear()}-${String(sparkCursor.getMonth()+1).padStart(2,'0')}`;
+                    monthKeysThroughNow(cutoffStr).forEach(key => {
                         const count = months[key] || 0;
                         quarterTotal += count;
                         recentMonths.push({month: key, count});
-                        sparkCursor.setMonth(sparkCursor.getMonth() + 1);
-                    }
+                    });
                     totalMessages += quarterTotal;
 
                     // Skip lists with no traffic in the quarter
@@ -390,15 +392,7 @@
                         const monthKeys = Object.keys(monthly).sort();
 
                         // Build sparkline
-                        const sparkMonths = [];
-                        const sparkStart = new Date(cutoffStr + '-01');
-                        const sparkNow = new Date();
-                        const sparkCursor = new Date(sparkStart);
-                        while (sparkCursor <= sparkNow) {
-                            const key = `${sparkCursor.getFullYear()}-${String(sparkCursor.getMonth()+1).padStart(2,'0')}`;
-                            sparkMonths.push((monthly[key] || {}).commits || 0);
-                            sparkCursor.setMonth(sparkCursor.getMonth() + 1);
-                        }
+                        const sparkMonths = monthKeysThroughNow(cutoffStr).map(key => (monthly[key] || {}).commits || 0);
                         const sparkMax = Math.max(...sparkMonths, 1);
                         const sparkBars = sparkMonths.map(v =>
                             `<div style="display:inline-block;width:4px;margin-right:1px;vertical-align:bottom;background:#1a73e8;height:${Math.max(1, (v/sparkMax)*20)}px"></div>`
@@ -644,6 +638,49 @@
         document.getElementById('community-section').style.display = 'block';
     }
 
+    // Every YYYY-MM from startKey to the running month, in UTC like the archive.
+    // Plain arithmetic on year and month. (Stepping a Date forward a month at a
+    // time goes wrong: it can skip a month, and a date-only string such as
+    // "2025-12-01" is read as UTC, so west of Greenwich it lands on Nov 30.)
+    function monthKeysThroughNow(startKey) {
+        const today = new Date();
+        const endY = today.getUTCFullYear(), endM = today.getUTCMonth() + 1;
+        let y = parseInt(startKey.slice(0, 4), 10), m = parseInt(startKey.slice(5, 7), 10);
+        const keys = [];
+        while (y < endY || (y === endY && m <= endM)) {
+            keys.push(`${y}-${String(m).padStart(2, '0')}`);
+            m += 1;
+            if (m > 12) { m = 1; y += 1; }
+        }
+        return keys;
+    }
+
+    // Estimate a running month's full total. Early in the month the pace of
+    // recent months counts most. As the month fills, its own pace takes over,
+    // and on the last day the estimate is the actual count.
+    //   actual: count so far; elapsed: days gone by (fractional);
+    //   daysInMonth; trailingMean: average of the last few complete months.
+    function estimateMonthTotal(actual, elapsed, daysInMonth, trailingMean) {
+        if (elapsed >= daysInMonth) return actual;
+        if (elapsed <= 0) return Math.max(actual, trailingMean);
+        const weight = elapsed / daysInMonth;
+        const ownRate = actual / elapsed;
+        const pastRate = trailingMean / daysInMonth;
+        return actual + (daysInMonth - elapsed) * (weight * ownRate + (1 - weight) * pastRate);
+    }
+
+    // Least-squares line through values at x = 0, 1, 2, ... Null if fewer than two points.
+    function fitLine(values) {
+        const n = values.length;
+        if (n < 2) return null;
+        let sumX = 0, sumY = 0, sumXY = 0, sumX2 = 0;
+        for (let i = 0; i < n; i++) {
+            sumX += i; sumY += values[i]; sumXY += i * values[i]; sumX2 += i * i;
+        }
+        const slope = (n * sumXY - sumX * sumY) / (n * sumX2 - sumX * sumX);
+        return { slope, intercept: (sumY - slope * sumX) / n };
+    }
+
     function showChart(list, domain, cutoffStr) {
         const section = document.getElementById('chart-section');
         section.style.display = 'block';
@@ -654,24 +691,39 @@
         const partsByMonth = list.participants_by_month || {};
 
         // Generate ALL months in the 12-month window (fill gaps with 0)
-        const allMonths = [];
-        const startDate = new Date(cutoffStr + '-01');
-        const now = new Date();
-        const cursor = new Date(startDate);
-        while (cursor <= now) {
-            const key = `${cursor.getFullYear()}-${String(cursor.getMonth()+1).padStart(2,'0')}`;
-            allMonths.push([key, months[key] || 0]);
-            cursor.setMonth(cursor.getMonth() + 1);
-        }
+        const allMonths = monthKeysThroughNow(cutoffStr).map(key => [key, months[key] || 0]);
+
+        // The running month (UTC, like the archive) is only part-way through.
+        const utcNow = new Date();
+        const runningKey = `${utcNow.getUTCFullYear()}-${String(utcNow.getUTCMonth()+1).padStart(2,'0')}`;
+        const runningIdx = allMonths.length && allMonths[allMonths.length - 1][0] === runningKey
+            ? allMonths.length - 1 : -1;
 
         renderReplies(list.replies_by_month || {}, allMonths.map(([m]) => m));
 
-        // Parallel participant series (distinct senders per month)
+        // Parallel participant series (distinct senders per month). The running
+        // month is left out: distinct people cannot be scaled up for the days
+        // left, so a partial count would mislead.
         const partsSeries = allMonths.map(([m]) => partsByMonth[m] || 0);
-        const maxParts = Math.max(...partsSeries, 1);
-        const hasParts = partsSeries.some(v => v > 0);
+        const partsComplete = partsSeries.filter((_, i) => i !== runningIdx);
+        const maxParts = Math.max(...partsComplete, 1);
+        const hasParts = partsComplete.some(v => v > 0);
 
-        const maxCount = Math.max(...allMonths.map(([_,c]) => c), 1);
+        // The running month is only part-way through. Work out how big it is
+        // expected to be, from its pace so far and the last three months.
+        const completeCounts = allMonths.filter((_, i) => i !== runningIdx).map(([_, c]) => c);
+        let estimate = null;
+        if (runningIdx >= 0) {
+            const recent = completeCounts.slice(-3);
+            const trailing = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0;
+            const monthStart = Date.UTC(utcNow.getUTCFullYear(), utcNow.getUTCMonth(), 1);
+            const elapsed = (utcNow.getTime() - monthStart) / 86400000;
+            const daysInMonth = new Date(Date.UTC(utcNow.getUTCFullYear(), utcNow.getUTCMonth() + 1, 0)).getUTCDate();
+            estimate = Math.round(estimateMonthTotal(allMonths[runningIdx][1], elapsed, daysInMonth, trailing));
+        }
+        document.getElementById('chart-estimate-note').style.display = runningIdx >= 0 ? 'block' : 'none';
+
+        const maxCount = Math.max(...allMonths.map(([_,c]) => c), estimate || 0, 1);
         const chart = document.getElementById('chart');
         const labels = document.getElementById('chart-labels');
         chart.innerHTML = '';
@@ -688,7 +740,22 @@
             bar.style.height = `${h}px`;
             if (count === 0) { bar.style.minHeight = '0'; bar.style.background = '#eee'; }
             const p = partsSeries[idx];
-            bar.innerHTML = `<div class="tooltip">${month}: ${count} msgs · ${p} participant${p === 1 ? '' : 's'}</div>`;
+            let tip = idx === runningIdx
+                ? `${month}: ${count} msgs so far`
+                : `${month}: ${count} msgs · ${p} participant${p === 1 ? '' : 's'}`;
+            let ghost = '';
+            if (idx === runningIdx && estimate !== null && estimate > count) {
+                // Hatched bar up to the expected total; the solid part is what has happened so far.
+                const estH = Math.max(2, (estimate / maxCount) * 180);
+                bar.style.height = `${estH}px`;
+                bar.style.minHeight = '0';
+                bar.style.background = 'repeating-linear-gradient(45deg, #f3c9a8, #f3c9a8 4px, #fbe9db 4px, #fbe9db 8px)';
+                bar.style.border = '1px dashed #d45500';
+                bar.style.boxSizing = 'border-box';
+                ghost = `<div style="position:absolute;left:0;right:0;bottom:0;height:${h}px;background:#d45500"></div>`;
+                tip = `${month}: ${count} msgs so far, about ${estimate} expected`;
+            }
+            bar.innerHTML = `${ghost}<div class="tooltip">${tip}</div>`;
             chart.appendChild(bar);
 
             const lbl = document.createElement('span');
@@ -696,52 +763,30 @@
             labels.appendChild(lbl);
         });
 
-        // Draw trend line (linear regression) over the chart
-        if (allMonths.length >= 2) {
+        // Trend line: a straight line through the complete months, drawn solid.
+        // Where the running month is, the same line continues dotted, because
+        // that stretch is a projection.
+        const fit = fitLine(completeCounts);
+        if (fit) {
             const n = allMonths.length;
-            const values = allMonths.map(([m, c]) => {
-                const now = new Date();
-                const currentMonthStr = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;
-                if (m === currentMonthStr && c > 0) {
-                    const dayOfMonth = now.getDate();
-                    const daysInMonth = new Date(now.getFullYear(), now.getMonth()+1, 0).getDate();
-                    if (dayOfMonth > 0 && dayOfMonth < daysInMonth)
-                        return Math.round(c * (daysInMonth / dayOfMonth));
-                }
-                return c;
-            });
-
-            // Early in the month a few days of data say little about the whole
-            // month, so the running month is left out of the fit until it has
-            // MIN_DAYS_FOR_PARTIAL days. The line is still drawn across the
-            // whole chart.
-            const MIN_DAYS_FOR_PARTIAL = 10;
-            const today = new Date();
-            const runningKey = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}`;
-            const fitN = (allMonths[n - 1][0] === runningKey && today.getDate() < MIN_DAYS_FOR_PARTIAL)
-                && n > 2 ? n - 1 : n;
-
-            let sumX = 0, sumY = 0, sumXY = 0, sumX2 = 0;
-            for (let i = 0; i < fitN; i++) {
-                sumX += i;
-                sumY += values[i];
-                sumXY += i * values[i];
-                sumX2 += i * i;
-            }
-            const slope = (fitN * sumXY - sumX * sumY) / (fitN * sumX2 - sumX * sumX);
-            const intercept = (sumY - slope * sumX) / fitN;
-
+            const nFit = completeCounts.length;
             // Map to pixel Y: 0→bottom(184), maxCount→top(4). Chart=200px, bars max 180px.
-            const yForVal = (v) => 184 - (v / maxCount) * 180;
-            const y1 = yForVal(intercept);
-            const y2 = yForVal(slope * (n - 1) + intercept);
+            const yForVal = (v) => 184 - (Math.max(0, v) / maxCount) * 180;
+            const valueAt = (i) => fit.slope * i + fit.intercept;
+
+            let lines = `<line class="trend-line" x1="0.5" y1="${yForVal(valueAt(0))}" ` +
+                `x2="${nFit - 0.5}" y2="${yForVal(valueAt(nFit - 1))}" vector-effect="non-scaling-stroke"/>`;
+            if (nFit < n) {
+                lines += `<line class="trend-line trend-line-estimate" x1="${nFit - 0.5}" y1="${yForVal(valueAt(nFit - 1))}" ` +
+                    `x2="${n - 0.5}" y2="${yForVal(valueAt(n - 1))}" vector-effect="non-scaling-stroke"/>`;
+            }
 
             const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             svg.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:2;';
             svg.setAttribute('class', 'trend-overlay');
             svg.setAttribute('viewBox', `0 0 ${n} 200`);
             svg.setAttribute('preserveAspectRatio', 'none');
-            svg.innerHTML = `<line class="trend-line" x1="0.5" y1="${y1}" x2="${n-0.5}" y2="${y2}" vector-effect="non-scaling-stroke"/>`;
+            svg.innerHTML = lines;
             document.getElementById('chart-wrapper').appendChild(svg);
         }
 
@@ -752,21 +797,22 @@
             // Map participant value to pixel Y (same 4..184 band as bars/trend).
             const yForParts = (v) => 184 - (v / maxParts) * 180;
             const stepX = n > 1 ? (n - 1) : 1;
-            const pts = partsSeries.map((v, i) => {
-                const x = n > 1 ? (i / stepX) * (n - 1) + 0.5 : n / 2;
-                return `${x.toFixed(3)},${yForParts(v).toFixed(2)}`;
-            });
-            const dots = partsSeries.map((v, i) => {
-                const x = n > 1 ? (i / stepX) * (n - 1) + 0.5 : n / 2;
-                return `<circle cx="${x.toFixed(3)}" cy="${yForParts(v).toFixed(2)}" r="0.12" fill="#1a73e8" vector-effect="non-scaling-stroke"/>`;
-            }).join('');
+            const xAt = (i) => (n > 1 ? (i / stepX) * (n - 1) + 0.5 : n / 2);
+            const pointAt = (i) => `${xAt(i).toFixed(3)},${yForParts(partsSeries[i]).toFixed(2)}`;
+            // Complete months only: the line and dots stop at the last full month.
+            const nDrawn = runningIdx >= 0 ? runningIdx : n;
+            const solidPts = Array.from({ length: nDrawn }, (_, i) => pointAt(i));
+            const dots = partsSeries.slice(0, nDrawn).map((v, i) =>
+                `<circle cx="${xAt(i).toFixed(3)}" cy="${yForParts(v).toFixed(2)}" r="0.12" ` +
+                `fill="#1a73e8" vector-effect="non-scaling-stroke"/>`
+            ).join('');
             const svgP = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             svgP.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:2;';
             svgP.setAttribute('class', 'participants-overlay');
             svgP.setAttribute('viewBox', `0 0 ${n} 200`);
             svgP.setAttribute('preserveAspectRatio', 'none');
             svgP.innerHTML =
-                `<polyline points="${pts.join(' ')}" fill="none" stroke="#1a73e8" stroke-width="2" vector-effect="non-scaling-stroke" opacity="0.85"/>` + dots;
+                `<polyline points="${solidPts.join(' ')}" fill="none" stroke="#1a73e8" stroke-width="2" vector-effect="non-scaling-stroke" opacity="0.85"/>` + dots;
             document.getElementById('chart-wrapper').appendChild(svgP);
         }
 
@@ -780,7 +826,7 @@
             titleEl.insertAdjacentElement('afterend', legend);
         }
         if (hasParts) {
-            const peak = Math.max(...partsSeries);
+            const peak = Math.max(...partsComplete);
             const total12 = list.participants || 0;
             legend.style.display = 'block';
             legend.innerHTML =
@@ -804,15 +850,7 @@
         const monthly = repo.monthly || {};
 
         // Generate full month range
-        const allMonths = [];
-        const startDate = new Date(cutoffStr + '-01');
-        const now = new Date();
-        const cursor = new Date(startDate);
-        while (cursor <= now) {
-            const key = `${cursor.getFullYear()}-${String(cursor.getMonth()+1).padStart(2,'0')}`;
-            allMonths.push([key, (monthly[key] || {}).commits || 0]);
-            cursor.setMonth(cursor.getMonth() + 1);
-        }
+        const allMonths = monthKeysThroughNow(cutoffStr).map(key => [key, (monthly[key] || {}).commits || 0]);
 
         const maxCount = Math.max(...allMonths.map(([_,c]) => c), 1);
         const chart = document.getElementById('git-chart');
