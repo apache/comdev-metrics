@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime
 
+import pytest
+
 from asfmetrics.collectors.cache import (
     cache_is_current,
     collector_cache_dir,
@@ -91,3 +93,39 @@ def test_invalidate_clears_files(tmp_path):
     assert len(list(cache_dir.glob("*.json"))) == 2
     invalidate(config, "test_collector")
     assert len(list(cache_dir.glob("*.json"))) == 0
+
+
+# --- Atomic save ---
+
+def test_save_cache_leaves_no_temp_file(tmp_path):
+    config = {"output": {"json_dir": str(tmp_path / "data")}}
+    save_cache("proj", {"a": 1}, config, "test_collector")
+    cache_dir = collector_cache_dir(config, "test_collector")
+    assert sorted(p.name for p in cache_dir.iterdir()) == ["proj.json"]
+
+
+def test_save_cache_failure_keeps_old_file(tmp_path):
+    config = {"output": {"json_dir": str(tmp_path / "data")}}
+    save_cache("proj", {"good": True}, config, "test_collector")
+
+    # A set cannot be written as JSON, so the save fails part-way.
+    with pytest.raises(TypeError):
+        save_cache("proj", {"bad": {1, 2}}, config, "test_collector")
+
+    assert load_cache("proj", config, "test_collector") == {"good": True}
+    cache_dir = collector_cache_dir(config, "test_collector")
+    assert sorted(p.name for p in cache_dir.iterdir()) == ["proj.json"]
+
+
+def test_save_cache_overwrites(tmp_path):
+    config = {"output": {"json_dir": str(tmp_path / "data")}}
+    save_cache("proj", {"v": 1}, config, "test_collector")
+    save_cache("proj", {"v": 2}, config, "test_collector")
+    assert load_cache("proj", config, "test_collector") == {"v": 2}
+
+
+def test_corrupt_cache_file_loads_as_none(tmp_path):
+    config = {"output": {"json_dir": str(tmp_path / "data")}}
+    cache_dir = collector_cache_dir(config, "test_collector")
+    (cache_dir / "proj.json").write_text('{"half": ')
+    assert load_cache("proj", config, "test_collector") is None

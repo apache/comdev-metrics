@@ -305,6 +305,22 @@ def collect_list_stats(
     Returns:
         Stats dict with hits, numparts, no_threads, etc. or None on failure.
     """
+    data, _ok = _request_list_stats(list_name, domain, base_url, timespan, quick)
+    return data
+
+
+def _request_list_stats(
+    list_name: str,
+    domain: str,
+    base_url: str = PONYMAIL_API,
+    timespan: str = ACTIVITY_THRESHOLD,
+    quick: bool = False,
+) -> tuple[dict | None, bool]:
+    """Fetch stats for one list, telling "no mail" apart from "request failed".
+
+    Returns (data, ok). ``ok`` is False only when the request or its reply
+    failed. A list with no messages in the window gives (None, True).
+    """
     url = f"{base_url}stats.json"
     payload = {
         "list": list_name,
@@ -319,13 +335,13 @@ def collect_list_stats(
         resp.raise_for_status()
         data = resp.json()
     except (httpx.HTTPError, ValueError):
-        return None
+        return None, False
 
     # No messages in this window
     if data.get("hits", 0) == 0:
-        return None
+        return None, True
 
-    return data
+    return data, True
 
 
 def _backfill_missing_participants(
@@ -377,6 +393,15 @@ def _fetch_current_month_stats(
     we pick up the tail end of the previous month.
     """
     return collect_list_stats(list_name, domain, base_url, timespan="2M", quick=False)
+
+
+def _fetch_current_month_stats_checked(
+    list_name: str,
+    domain: str,
+    base_url: str = PONYMAIL_API,
+) -> tuple[dict | None, bool]:
+    """Like _fetch_current_month_stats, but also reports whether the request worked."""
+    return _request_list_stats(list_name, domain, base_url, timespan="2M", quick=False)
 
 
 def collect_mailing_list_stats(
@@ -432,9 +457,12 @@ def collect_mailing_list_stats(
         # Cache exists but stale (from a previous month).
         # Past months are immutable — only refresh the current month.
         updated = False
+        any_failed = False
         for list_id, list_data in cache.get("lists", {}).items():
             list_name = list_data.get("list_name", list_id.split("@")[0])
-            stats = _fetch_current_month_stats(list_name, domain, base_url)
+            stats, ok = _fetch_current_month_stats_checked(list_name, domain, base_url)
+            if not ok:
+                any_failed = True
             if stats:
                 months = stats.get("active_months", {})
                 # Update current + previous month in the cached months
@@ -477,6 +505,13 @@ def collect_mailing_list_stats(
                 updated = True
 
         if updated:
+            # A failed list request leaves the date alone, so the next run
+            # (even the same day) tries that project again.
+            if not any_failed:
+                cache["_fetched_at"] = datetime.now(UTC).strftime("%Y-%m-%d")
+            CACHE.save_cache(project, cache, config, _COLLECTOR_NAME)
+        elif not any_failed:
+            # Every list answered with no new mail: still a good fetch.
             cache["_fetched_at"] = datetime.now(UTC).strftime("%Y-%m-%d")
             CACHE.save_cache(project, cache, config, _COLLECTOR_NAME)
 

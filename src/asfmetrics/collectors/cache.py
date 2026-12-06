@@ -10,6 +10,7 @@ Each collector stores its cache in a subdirectory under _cache/
 """
 
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -97,10 +98,21 @@ def load_cache(project: str, config: dict, collector_name: str) -> dict | None:
 
 
 def save_cache(project: str, cache_data: dict, config: dict, collector_name: str) -> None:
-    """Save collected data to the project cache."""
+    """Save collected data to the project cache.
+
+    The file is written to a temporary name in the same directory and then
+    renamed over the real one. A crash mid-write leaves the old cache
+    intact instead of a half-written file.
+    """
     cache_path = collector_cache_dir(config, collector_name) / f"{project}.json"
-    with open(cache_path, "w", encoding='utf-8') as f:
-        json.dump(cache_data, f, indent=2)
+    tmp_path = cache_path.with_name(f".{cache_path.name}.tmp")
+    try:
+        with open(tmp_path, "w", encoding='utf-8') as f:
+            json.dump(cache_data, f, indent=2)
+        os.replace(tmp_path, cache_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def cache_is_current(cache: dict) -> bool:

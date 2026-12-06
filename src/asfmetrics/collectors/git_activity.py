@@ -177,12 +177,14 @@ def _fetch_github_commits(
     since: datetime,
     token: str | None = None,
     max_pages: int | None = DEFAULT_MAX_COMMIT_PAGES,
+    errors: list[str] | None = None,
 ) -> tuple[list[dict], bool]:
     """Fetch commit activity for a repo from GitHub API.
 
     Returns (commits, truncated): commits is a list of
     {date, author, login, name, email} dicts;
     truncated is True if max_pages was reached while more data remained.
+    If ``errors`` is given, a failed request appends a message to it.
     """
     headers = _github_headers(token)
     commits = []
@@ -203,7 +205,9 @@ def _fetch_github_commits(
             resp.raise_for_status()
             _update_rate_limit(resp)
             batch = resp.json()
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError) as e:
+            if errors is not None:
+                errors.append(f"{org}/{repo} commits page {page}: {e}")
             break
 
         if not batch:
@@ -251,6 +255,7 @@ def _fetch_github_prs(
     since: datetime,
     token: str | None = None,
     max_pages: int | None = DEFAULT_MAX_PR_PAGES,
+    errors: list[str] | None = None,
 ) -> tuple[list[dict], bool]:
     """Fetch PR activity for a repo from GitHub API.
 
@@ -284,7 +289,9 @@ def _fetch_github_prs(
             resp.raise_for_status()
             _update_rate_limit(resp)
             batch = resp.json()
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError) as e:
+            if errors is not None:
+                errors.append(f"{org}/{repo} PRs page {page}: {e}")
             break
 
         if not batch:
@@ -329,8 +336,12 @@ def _aggregate_github_monthly(
     max_commit_pages: int | None = DEFAULT_MAX_COMMIT_PAGES,
     max_pr_pages: int | None = DEFAULT_MAX_PR_PAGES,
     bots: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset()),
+    errors: list[str] | None = None,
 ) -> tuple[dict, dict]:
     """Fetch GitHub data per-repo into monthly buckets.
+
+    If ``errors`` is given, each failed request appends a message to it, so
+    the caller can avoid caching an incomplete result as fresh.
 
     Returns (per_repo, truncated):
       per_repo: {repo_name: {month_str: {commits, committers, committer_list,
@@ -360,7 +371,7 @@ def _aggregate_github_monthly(
 
         # Commits
         commits, commits_truncated = _fetch_github_commits(
-            org, repo, since, token, max_pages=max_commit_pages
+            org, repo, since, token, max_pages=max_commit_pages, errors=errors
         )
         for c in commits:
             month = _month_key(c["date"])
@@ -375,7 +386,7 @@ def _aggregate_github_monthly(
 
         # PRs
         prs, prs_truncated = _fetch_github_prs(
-            org, repo, since, token, max_pages=max_pr_pages
+            org, repo, since, token, max_pages=max_pr_pages, errors=errors
         )
 
         hit = [k for k, v in (("commits", commits_truncated), ("prs", prs_truncated)) if v]
@@ -469,9 +480,11 @@ def collect_github_activity(
             if fetched_at else CACHE.twelve_months_ago()
         )
         max_c, max_p = _page_caps(config)
+        errors: list[str] = []
         fresh, fresh_truncated = _aggregate_github_monthly(
             repos, org, since, token, project=project, progress=progress,
             max_commit_pages=max_c, max_pr_pages=max_p, bots=bot_config(config),
+            errors=errors,
         )
 
         cached_repos = cache.get("repos_data", {})
@@ -490,20 +503,32 @@ def collect_github_activity(
                 prev_truncated.pop(repo_name, None)
         prev_truncated.update(fresh_truncated)
         cache["_truncated"] = prev_truncated
-        cache["_fetched_at"] = datetime.now(UTC).strftime("%Y-%m-%d")
+        if errors:
+            # Keep the old date so the next run retries from the same point.
+            print(f"\n    warning: {project}: {len(errors)} GitHub request(s) failed, "
+                  f"will retry next run (first: {errors[0]})")
+        else:
+            cache["_fetched_at"] = datetime.now(UTC).strftime("%Y-%m-%d")
         CACHE.save_cache(project, cache, config, _COLLECTOR_NAME)
         return _build_result_from_cache(project, "github", cache, org=org, repos=repos)
 
     # No cache — full 12-month fetch
     since = CACHE.twelve_months_ago()
     max_c, max_p = _page_caps(config)
+    errors = []
     repos_data, truncated = _aggregate_github_monthly(
         repos, org, since, token, project=project, progress=progress,
         max_commit_pages=max_c, max_pr_pages=max_p, bots=bot_config(config),
+        errors=errors,
     )
+    if errors:
+        # An empty _fetched_at makes the next run re-fetch the full window.
+        print(f"\n    warning: {project}: {len(errors)} GitHub request(s) failed, "
+              f"will retry next run (first: {errors[0]})")
+    fetched_at = "" if errors else datetime.now(UTC).strftime("%Y-%m-%d")
 
     cache_data = {
-        "_fetched_at": datetime.now(UTC).strftime("%Y-%m-%d"),
+        "_fetched_at": fetched_at,
         "_project": project,
         "_vcs": "github",
         "_org": org,
