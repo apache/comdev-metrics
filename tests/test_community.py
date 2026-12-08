@@ -168,9 +168,35 @@ def test_pr_monthly_counts():
         "4": {"c": "2026-10-07T00:00:00Z", "d": 1},
     }
     counts = C.pr_monthly_counts(prs)
-    assert counts["2026-10"] == {"prs_opened": 3, "prs_merged": 0, "prs_closed": 1, "draft_prs": 1}
+    assert counts["2026-10"] == {"prs_opened": 3, "prs_merged": 0, "prs_closed": 1, "draft_prs": 1,
+                                 "bot_prs_opened": 0, "bot_prs_merged": 0}
     assert counts["2026-11"]["prs_merged"] == 1       # counted when it merged
     assert counts["2026-11"]["prs_opened"] == 0
+
+
+def test_pr_monthly_counts_split_out_the_bot_share():
+    prs = {
+        "1": {"c": "2026-10-01T00:00:00Z", "m": "2026-10-02T00:00:00Z", "b": 1},   # bot, merged
+        "2": {"c": "2026-10-03T00:00:00Z", "m": "2026-11-02T00:00:00Z"},           # person, merged later
+        "3": {"c": "2026-10-04T00:00:00Z", "x": "2026-10-09T00:00:00Z", "b": 1},   # bot, closed
+        "4": {"c": "2026-10-05T00:00:00Z", "b": 1},                                # bot, open
+        "5": {"c": "2026-10-06T00:00:00Z", "d": 1, "b": 1},                        # draft: apart
+    }
+    counts = C.pr_monthly_counts(prs)
+    oct_ = counts["2026-10"]
+    # Bots are part of the PR counts, like any other author.
+    assert oct_["prs_opened"] == 4 and oct_["prs_merged"] == 1 and oct_["prs_closed"] == 1
+    # The bot share is counted on top.
+    assert oct_["bot_prs_opened"] == 3 and oct_["bot_prs_merged"] == 1
+    assert oct_["draft_prs"] == 1
+    assert counts["2026-11"]["prs_merged"] == 1 and counts["2026-11"]["bot_prs_merged"] == 0
+
+
+def test_bot_merge_is_counted_in_the_month_it_merged():
+    prs = {"1": {"c": "2026-09-30T00:00:00Z", "m": "2026-10-01T00:00:00Z", "b": 1}}
+    counts = C.pr_monthly_counts(prs)
+    assert counts["2026-09"]["bot_prs_opened"] == 1 and counts["2026-09"]["bot_prs_merged"] == 0
+    assert counts["2026-10"]["bot_prs_merged"] == 1 and counts["2026-10"]["bot_prs_opened"] == 0
 
 
 def test_pr_monthly_counts_skips_records_without_a_date():

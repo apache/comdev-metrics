@@ -67,16 +67,22 @@ def _round(value: float | None, digits: int = 1) -> float | None:
 def pr_monthly_counts(pr_records: dict) -> dict[str, dict]:
     """Count pull requests per month for one repo.
 
-    Returns {month: {prs_opened, prs_merged, prs_closed, draft_prs}}.
+    Returns {month: {prs_opened, prs_merged, prs_closed, draft_prs,
+    bot_prs_opened, bot_prs_merged}}.
     Opened is counted in the month the PR was created, merged in the month it
     was merged, closed (without a merge) in the month it was closed. Drafts
     are counted apart and left out of the other three.
+
+    Pull requests opened by a bot (``"b": 1``) are part of opened, merged and
+    closed, like any other. The two ``bot_`` counts are the bot share of
+    opened and merged, so a chart can split each bar into people and bots.
     """
     counts: dict[str, dict] = {}
 
     def bucket(month: str) -> dict:
         return counts.setdefault(month, {
             "prs_opened": 0, "prs_merged": 0, "prs_closed": 0, "draft_prs": 0,
+            "bot_prs_opened": 0, "bot_prs_merged": 0,
         })
 
     for rec in pr_records.values():
@@ -86,9 +92,14 @@ def pr_monthly_counts(pr_records: dict) -> dict[str, dict]:
         if rec.get("d"):
             bucket(created[:7])["draft_prs"] += 1
             continue
+        is_bot_pr = bool(rec.get("b"))
         bucket(created[:7])["prs_opened"] += 1
+        if is_bot_pr:
+            bucket(created[:7])["bot_prs_opened"] += 1
         if rec.get("m"):
             bucket(rec["m"][:7])["prs_merged"] += 1
+            if is_bot_pr:
+                bucket(rec["m"][:7])["bot_prs_merged"] += 1
         elif rec.get("x"):
             bucket(rec["x"][:7])["prs_closed"] += 1
     return counts
