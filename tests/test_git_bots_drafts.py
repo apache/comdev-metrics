@@ -50,7 +50,8 @@ def test_pr_records_stored_and_drafts_counted_apart(fake_fetch):
     assert store["x"]["2"]["d"] == 1
     assert store["x"]["3"] == {"c": "2026-10-04T00:00:00Z"}
     counts = community.pr_monthly_counts(store["x"])["2026-10"]
-    assert counts == {"prs_opened": 2, "prs_merged": 1, "prs_closed": 0, "draft_prs": 1}
+    assert counts == {"prs_opened": 2, "prs_merged": 1, "prs_closed": 0, "draft_prs": 1,
+                      "bot_prs_opened": 0, "bot_prs_merged": 0}
 
 
 def test_config_can_exempt_a_bot(fake_fetch):
@@ -61,10 +62,125 @@ def test_config_can_exempt_a_bot(fake_fetch):
 
 
 def test_excluded_totals_in_result():
+    """Only draft pull requests are left out. Bot commits are in the totals."""
     cache = {"repos_data": {"x": {"2099-01": {
         "commits": 2, "committers": 1, "committer_list": ["alice"],
         "prs_opened": 1, "prs_merged": 1, "prs_closed": 0,
         "bot_commits": 5, "draft_prs": 3,
     }}}}   # an older cache: PR counts come from the monthly fields
     result = GA._build_result_from_cache("p", "github", cache, org="apache", repos=["x"])
-    assert result["excluded"] == {"bot_commits": 5, "draft_prs": 3}
+    assert result["excluded"] == {"draft_prs": 3}
+    assert result["totals"]["commits"] == 7 and result["totals"]["bot_commits"] == 5
+
+
+# --- bot share, for the chart --------------------------------------------------
+
+@pytest.fixture
+def fake_fetch_with_bot_prs(monkeypatch):
+    prs = [
+        {"number": 1, "created_at": "2026-10-01T00:00:00Z", "merged_at": "2026-10-02T00:00:00Z",
+         "closed_at": "2026-10-02T00:00:00Z", "state": "closed", "draft": False,
+         "author": "dependabot[bot]"},
+        {"number": 2, "created_at": "2026-10-03T00:00:00Z", "merged_at": None, "closed_at": None,
+         "state": "open", "draft": False, "author": "alice"},
+        {"number": 3, "created_at": "2026-10-04T00:00:00Z", "merged_at": None, "closed_at": None,
+         "state": "open", "draft": False, "author": "some-project-bot"},
+        {"number": 4, "created_at": "2026-10-05T00:00:00Z", "merged_at": None, "closed_at": None,
+         "state": "open", "draft": False, "author": None},
+    ]
+    monkeypatch.setattr(GA, "_fetch_github_commits", lambda *a, **k: ([], False))
+    monkeypatch.setattr(GA, "_fetch_github_prs", lambda *a, **k: (prs, False))
+
+
+def test_bot_prs_are_marked_in_the_records(fake_fetch_with_bot_prs):
+    store = {}
+    GA._aggregate_github_monthly(["x"], "apache", SINCE, None, pr_store=store)
+    assert store["x"]["1"]["b"] == 1                 # a "[bot]" account
+    assert "b" not in store["x"]["2"]                # a person
+    assert store["x"]["3"]["b"] == 1                 # a "-bot" suffix is a bot too
+    assert "b" not in store["x"]["4"]                # no author at all: not a bot
+
+
+def test_config_can_add_a_bot_author(fake_fetch_with_bot_prs):
+    store = {}
+    bots = (frozenset({"alice"}), frozenset())
+    GA._aggregate_github_monthly(["x"], "apache", SINCE, None, bots=bots, pr_store=store)
+    assert store["x"]["2"]["b"] == 1
+
+
+def test_config_can_exempt_a_bot_author_from_pr_marking(fake_fetch_with_bot_prs):
+    store = {}
+    bots = (frozenset(), frozenset({"dependabot[bot]"}))
+    GA._aggregate_github_monthly(["x"], "apache", SINCE, None, bots=bots, pr_store=store)
+    assert "b" not in store["x"]["1"]
+
+
+def _cache_for_chart():
+    this_month = GA.CACHE.current_month_str()
+    return {
+        "_schema": GA.SCHEMA_VERSION,
+        "repos_data": {"x": {this_month: {
+            "commits": 10, "committers": 2, "committer_list": ["a", "b"],
+            "author_commits": {"a": 6, "b": 4}, "bot_commits": 7,
+        }}},
+        "prs": {"x": {
+            "1": {"c": f"{this_month}-01T00:00:00Z", "m": f"{this_month}-02T00:00:00Z", "b": 1},
+            "2": {"c": f"{this_month}-03T00:00:00Z"},
+            "3": {"c": f"{this_month}-04T00:00:00Z", "b": 1},
+        }},
+    }, this_month
+
+
+def test_result_monthly_carries_the_bot_share():
+    cache, month = _cache_for_chart()
+    result = GA._build_result_from_cache("p", "github", cache, org="apache", repos=["x"])
+    entry = result["active_repos"][0]["monthly"][month]
+    assert entry["commits"] == 17 and entry["bot_commits"] == 7      # all commits, and the bot share
+    assert entry["committers"] == 2                                  # people only
+    assert entry["prs_opened"] == 3 and entry["bot_prs_opened"] == 2  # bots are inside the PR total
+    assert entry["prs_merged"] == 1 and entry["bot_prs_merged"] == 1
+
+
+def test_result_leaves_out_bot_keys_when_there_are_none():
+    this_month = GA.CACHE.current_month_str()
+    cache = {"_schema": GA.SCHEMA_VERSION,
+             "repos_data": {"x": {this_month: {"commits": 3, "committers": 1,
+                                               "committer_list": ["a"], "bot_commits": 0}}},
+             "prs": {"x": {"1": {"c": f"{this_month}-01T00:00:00Z"}}}}
+    result = GA._build_result_from_cache("p", "github", cache, org="apache", repos=["x"])
+    entry = result["active_repos"][0]["monthly"][this_month]
+    assert "bot_commits" not in entry
+    assert "bot_prs_opened" not in entry and "bot_prs_merged" not in entry
+
+
+def test_bot_commits_are_in_the_commit_totals():
+    cache, _ = _cache_for_chart()
+    result = GA._build_result_from_cache("p", "github", cache, org="apache", repos=["x"])
+    assert result["totals"]["commits"] == 17          # 10 by people, 7 by bots
+    assert result["totals"]["bot_commits"] == 7       # the bot share
+    assert result["totals"]["committers"] == 2        # a bot is not a committer
+    assert result["totals"]["prs_opened"] == 3        # bots included here too
+    assert result["active_repos"][0]["commits"] == 17
+
+
+def test_a_repo_with_only_bot_commits_is_shown():
+    this_month = GA.CACHE.current_month_str()
+    cache = {"_schema": GA.SCHEMA_VERSION,
+             "repos_data": {"x": {this_month: {"commits": 0, "committers": 0,
+                                               "committer_list": [], "bot_commits": 12}}},
+             "prs": {}}
+    result = GA._build_result_from_cache("p", "github", cache, org="apache", repos=["x"])
+    assert result["totals"]["commits"] == 12 and result["totals"]["committers"] == 0
+    assert result["active_repos"][0]["monthly"][this_month]["commits"] == 12
+
+
+def test_contributor_measures_stay_people_only():
+    cache, month = _cache_for_chart()
+    result = GA._build_result_from_cache("p", "github", cache, org="apache", repos=["x"])
+    assert result["community"]["contributors"]["active"][month] == 2
+
+
+def test_schema_three_is_needed_for_bot_marking():
+    """A cache from before bot marking has no way to tell which PRs were bots."""
+    assert GA._cache_usable({"_schema": 2}) is False
+    assert GA._cache_usable({"_schema": 3}) is True

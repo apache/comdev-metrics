@@ -150,6 +150,13 @@
         <p>Per-repository commit counts and unique committers (monthly). For GitHub repos,
         also tracks pull requests opened, merged, and closed. SVN projects use remote
         <code>svn log</code> — no checkout required.</p>
+        <p>Bots are shown in grey at the top of each bar. A bot is an automated account such as a
+        dependency updater, a CI account or the ASF git mirror, recognised by name (for example
+        <code>dependabot[bot]</code>). Bot commits and bot pull requests are real work, so they are
+        counted in the commit and pull request totals, and the grey part of each bar is the bot share.
+        Committer counts and the contributor measures (active, new and sustained contributors,
+        concentration, absence factor) count people only, because a bot is not a member of the
+        community. Projects can add or exempt accounts in <code>config.yml</code>.</p>
 
         <h3>Community Growth</h3>
         <p>Tracks both new committers and new PMC members:</p>

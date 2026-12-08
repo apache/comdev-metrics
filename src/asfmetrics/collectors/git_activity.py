@@ -55,7 +55,8 @@ _COLLECTOR_NAME = "git"
 # Bump when the cache layout gains data that old months cannot supply.
 # A cache older than this is rebuilt with one full 12-month fetch.
 #   2: author_commits per month, per-PR records in "prs"
-SCHEMA_VERSION = 2
+#   3: PR records carry "b": 1 when a bot opened the pull request
+SCHEMA_VERSION = 3
 
 # ---------------------------------------------------------------------------
 # GitHub API rate-limit tracking
@@ -376,15 +377,17 @@ def _aggregate_github_monthly(
     the caller can avoid caching an incomplete result as fresh.
 
     If ``pr_store`` is given, it is filled with one record per pull request:
-    {repo_name: {number: {"c": created, "m": merged, "x": closed, "d": 1}}}.
+    {repo_name: {number: {"c": created, "m": merged, "x": closed, "d": 1, "b": 1}}}.
+    "b" marks a pull request opened by a bot.
     Pull request counts are worked out from these records when the result is
     built, so they stay right when a PR changes state in a later month.
 
     Returns (per_repo, truncated):
       per_repo: {repo_name: {month_str: {commits, committers, committer_list,
                  author_commits, bot_commits}}}
-        Bot commits are left out of commits/committers and counted in
-        bot_commits.
+        Bot commits are kept apart: commits/committers are people only and
+        bot_commits counts the rest. The result adds them back into the
+        commit totals, because they are real commits.
       truncated: {repo_name: ["commits"|"prs", ...]} for repos where a pagination cap was hit
     """
     per_repo = {}
@@ -443,6 +446,8 @@ def _aggregate_github_monthly(
                 if pr.get("draft"):
                     # Still a draft when fetched. Merged PRs are never drafts.
                     rec["d"] = 1
+                if is_bot(pr.get("author"), None, None, extra_bots, allow_bots):
+                    rec["b"] = 1
                 records[str(pr["number"])] = rec
 
         all_months = sorted(
@@ -728,7 +733,8 @@ def _build_result_from_cache(
             {repo_name, commits, committers, monthly: {month: {commits, committers, ...}}}
         ],
         totals: {commits, committers, prs_opened, prs_merged},
-        excluded: {bot_commits, draft_prs}   (GitHub only)
+        totals also has bot_commits, the bot share of commits (GitHub only)
+        excluded: {draft_prs}   (GitHub only)
         community: {months, contributors, pull_requests}
     }
 
@@ -753,7 +759,8 @@ def _build_result_from_cache(
         if pr_records is not None:
             # Replace any monthly PR counts with ones worked out from the records.
             for data in monthly.values():
-                for key in ("prs_opened", "prs_merged", "prs_closed", "draft_prs"):
+                for key in ("prs_opened", "prs_merged", "prs_closed", "draft_prs",
+                            "bot_prs_opened", "bot_prs_merged"):
                     data.pop(key, None)
             for month, counts in community.pr_monthly_counts(
                 pr_records.get(repo_name, {})
@@ -765,12 +772,15 @@ def _build_result_from_cache(
         if not filtered:
             continue
 
-        total_bot_commits += sum(d.get("bot_commits", 0) for d in filtered.values())
         total_draft_prs += sum(d.get("draft_prs", 0) for d in filtered.values())
 
-        repo_commits = sum(d.get("commits", 0) for d in filtered.values())
+        # Bot commits are real commits: they count in the totals. The cache keeps
+        # them apart from people's commits so the bot share can be shown.
+        repo_bot_commits = sum(d.get("bot_commits", 0) for d in filtered.values())
+        repo_commits = sum(d.get("commits", 0) for d in filtered.values()) + repo_bot_commits
         if repo_commits == 0:
             continue
+        total_bot_commits += repo_bot_commits
 
         repo_committers = set()
         for d in filtered.values():
@@ -784,11 +794,22 @@ def _build_result_from_cache(
         # Build output monthly (strip committer_list and author_commits)
         output_monthly = {}
         for month, data in sorted(filtered.items()):
-            entry = {"commits": data.get("commits", 0), "committers": data.get("committers", 0)}
+            bots = data.get("bot_commits", 0)
+            # "commits" includes bots. "committers" is people only: a bot is not
+            # a member of the community, however many commits it makes.
+            entry = {"commits": data.get("commits", 0) + bots,
+                     "committers": data.get("committers", 0)}
+            if bots:
+                entry["bot_commits"] = bots
             if "prs_opened" in data:
                 entry["prs_opened"] = data["prs_opened"]
                 entry["prs_merged"] = data["prs_merged"]
                 entry["prs_closed"] = data.get("prs_closed", 0)
+                # Pull request counts above include bots. These are the bot share.
+                if data.get("bot_prs_opened"):
+                    entry["bot_prs_opened"] = data["bot_prs_opened"]
+                if data.get("bot_prs_merged"):
+                    entry["bot_prs_merged"] = data["bot_prs_merged"]
             output_monthly[month] = entry
 
         active_repos.append({
@@ -816,8 +837,8 @@ def _build_result_from_cache(
         result["repos"] = repos or cache.get("_repos", [])
         result["totals"]["prs_opened"] = total_prs_opened
         result["totals"]["prs_merged"] = total_prs_merged
+        result["totals"]["bot_commits"] = total_bot_commits
         result["excluded"] = {
-            "bot_commits": total_bot_commits,
             "draft_prs": total_draft_prs,
         }
         truncated = {

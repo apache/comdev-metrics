@@ -65,6 +65,11 @@
             stroke-width: 2;
             opacity: 0.7;
         }
+        /* The part of a bar that bots account for: grey, stacked on top. */
+        .bot-part {
+            position: absolute; top: 0; left: 0; right: 0;
+            background: #9aa0a6; border-radius: 3px 3px 0 0;
+        }
         /* The stretch of a line that is not a full month of measurement. */
         .trend-line-estimate {
             stroke-dasharray: 2 4;
@@ -179,11 +184,12 @@
                 <div class="chart-container" id="git-chart"></div>
             </div>
             <div class="chart-labels" id="git-chart-labels"></div>
+            <p id="git-chart-legend" style="display:none;font-size:0.8rem;color:#666;margin-top:0.3rem"><span style="display:inline-block;width:12px;height:12px;background:#d45500;border-radius:2px;vertical-align:middle"></span> People &nbsp; <span style="display:inline-block;width:12px;height:12px;background:#9aa0a6;border-radius:2px;vertical-align:middle"></span> Bots (dependency updaters, CI and similar accounts). Both count as commits.</p>
             <div id="git-pr-wrapper" style="position:relative;height:150px;margin-top:1rem;display:none">
                 <h3 style="font-size:0.95rem;color:#666;margin-bottom:0.5rem">Pull Requests</h3>
                 <div class="chart-container" id="git-pr-chart" style="height:120px"></div>
             </div>
-            <p id="git-pr-legend" style="display:none;font-size:0.8rem;color:#666;margin-top:0.3rem"><span style="display:inline-block;width:12px;height:12px;background:#2e7d32;border-radius:2px;vertical-align:middle"></span> Merged &nbsp; <span style="display:inline-block;width:12px;height:12px;background:#d45500;border-radius:2px;vertical-align:middle"></span> Opened (not yet merged)</p>
+            <p id="git-pr-legend" style="display:none;font-size:0.8rem;color:#666;margin-top:0.3rem"><span style="display:inline-block;width:12px;height:12px;background:#2e7d32;border-radius:2px;vertical-align:middle"></span> Merged &nbsp; <span style="display:inline-block;width:12px;height:12px;background:#d45500;border-radius:2px;vertical-align:middle"></span> Opened (not yet merged) <span id="git-pr-legend-bots" style="display:none">&nbsp; <span style="display:inline-block;width:12px;height:12px;background:#9aa0a6;border-radius:2px;vertical-align:middle"></span> Opened or merged by bots</span></p>
             <div class="chart-labels" id="git-pr-labels" style="display:none"></div>
         </div>
     </div>
@@ -382,7 +388,7 @@
                         ${totals.prs_merged !== undefined ? `<div class="stat-card"><div class="number">${totals.prs_merged||0}</div><div class="label">PRs Merged</div></div>` : ''}
                     `;
                     document.getElementById('git-stats').innerHTML = statsHtml;
-                    renderExcluded(git.excluded);
+                    renderExcluded(git.totals, git.excluded);
                     renderCommunity(git.community, git.vcs);
 
                     // Repos table (like mailing lists)
@@ -570,17 +576,23 @@
         block.style.display = 'block';
     }
 
-    // One line saying what the commit and pull request counts leave out.
-    // Shown only for GitHub projects, and only when something was left out.
-    function renderExcluded(excluded) {
+    // One line about who made the commits, and what the counts leave out.
+    // Shown only for GitHub projects, and only when there is something to say.
+    function renderExcluded(totals, excluded) {
         const el = document.getElementById('git-excluded');
-        const bots = excluded ? (excluded.bot_commits || 0) : 0;
+        const bots = totals ? (totals.bot_commits || 0) : 0;
+        const commits = totals ? (totals.commits || 0) : 0;
         const drafts = excluded ? (excluded.draft_prs || 0) : 0;
         const parts = [];
-        if (bots > 0) parts.push(`${bots.toLocaleString()} bot commit${bots === 1 ? '' : 's'}`);
-        if (drafts > 0) parts.push(`${drafts.toLocaleString()} draft pull request${drafts === 1 ? '' : 's'}`);
+        if (bots > 0 && commits > 0) {
+            const share = Math.round((bots / commits) * 100);
+            parts.push(`${bots.toLocaleString()} of the ${commits.toLocaleString()} commits (${share}%) were made by bots.`);
+        }
+        if (drafts > 0) {
+            parts.push(`Left out: ${drafts.toLocaleString()} draft pull request${drafts === 1 ? '' : 's'}.`);
+        }
         if (parts.length === 0) { el.style.display = 'none'; return; }
-        el.textContent = `Left out of these counts (last 12 months): ${parts.join(' and ')}.`;
+        el.textContent = parts.join(' ');
         el.style.display = 'block';
     }
 
@@ -854,6 +866,14 @@
         }
     }
 
+    // The grey part at the top of a bar that bots account for.
+    // bots and total are counts, h is the whole bar's height in pixels.
+    function botSegment(bots, total, h) {
+        if (!(bots > 0) || !(total > 0)) return '';
+        const botH = Math.max(1, (bots / total) * h);
+        return `<div class="bot-part" style="height:${botH}px"></div>`;
+    }
+
     function showGitChart(repo, org, vcs, cutoffStr) {
         const section = document.getElementById('git-chart-section');
         section.style.display = 'block';
@@ -867,8 +887,11 @@
 
         // Generate full month range
         const allMonths = monthKeysThroughNow(cutoffStr).map(key => [key, (monthly[key] || {}).commits || 0]);
+        // The commit counts include bots. The bot share is drawn on top, in grey.
+        const botCommits = Object.fromEntries(allMonths.map(([m]) => [m, (monthly[m] || {}).bot_commits || 0]));
+        const anyBotCommits = Object.values(botCommits).some(v => v > 0);
 
-        const maxCount = Math.max(...allMonths.map(([_,c]) => c), 1);
+        const maxCount = Math.max(...allMonths.map(([_, c]) => c), 1);
         const chart = document.getElementById('git-chart');
         const labels = document.getElementById('git-chart-labels');
         chart.innerHTML = '';
@@ -879,18 +902,25 @@
         if (existingTrend) existingTrend.remove();
 
         allMonths.forEach(([month, count]) => {
-            const h = count > 0 ? Math.max(2, (count / maxCount) * 180) : 0;
+            const bots = botCommits[month];
+            const total = count;
+            const h = total > 0 ? Math.max(2, (total / maxCount) * 180) : 0;
             const bar = document.createElement('div');
             bar.className = 'chart-bar';
             bar.style.height = `${h}px`;
-            if (count === 0) { bar.style.minHeight = '0'; bar.style.background = '#eee'; }
-            bar.innerHTML = `<div class="tooltip">${month}: ${count} commits</div>`;
+            if (total === 0) { bar.style.minHeight = '0'; bar.style.background = '#eee'; }
+            const tip = bots > 0
+                ? `${month}: ${count} commits, ${bots} of them by bots`
+                : `${month}: ${count} commits`;
+            bar.innerHTML = `${botSegment(bots, total, h)}<div class="tooltip">${tip}</div>`;
             chart.appendChild(bar);
 
             const lbl = document.createElement('span');
             lbl.textContent = month.slice(5);
             labels.appendChild(lbl);
         });
+
+        document.getElementById('git-chart-legend').style.display = anyBotCommits ? 'block' : 'none';
 
         // PR chart (if data exists)
         const hasPRs = Object.values(monthly).some(d => d.prs_opened > 0 || d.prs_merged > 0);
@@ -906,18 +936,30 @@
 
             const prValues = allMonths.map(([m]) => ((monthly[m] || {}).prs_merged || 0) + ((monthly[m] || {}).prs_opened || 0));
             const maxPr = Math.max(...prValues, 1);
+            // The pull request counts include bots. The bot share is drawn on top, in grey.
+            const botPrsIn = m => (monthly[m] || {}).bot_prs_opened || 0;
+            const botPrsMerged = m => (monthly[m] || {}).bot_prs_merged || 0;
+            const anyBotPrs = allMonths.some(([m]) => botPrsIn(m) + botPrsMerged(m) > 0);
+            document.getElementById('git-pr-legend-bots').style.display = anyBotPrs ? 'inline' : 'none';
 
             allMonths.forEach(([month]) => {
                 const merged = (monthly[month] || {}).prs_merged || 0;
                 const opened = (monthly[month] || {}).prs_opened || 0;
+                const botOpened = botPrsIn(month);
+                const botMerged = botPrsMerged(month);
                 const total = merged + opened;
+                const bots = botOpened + botMerged;
                 const h = total > 0 ? Math.max(2, (total / maxPr) * 100) : 0;
                 const bar = document.createElement('div');
                 bar.className = 'chart-bar';
                 bar.style.height = `${h}px`;
-                bar.style.background = merged > 0 ? '#2e7d32' : '#d45500';
+                // Colour by what people did: green if a person's PR merged, else orange.
+                bar.style.background = (merged - botMerged) > 0 ? '#2e7d32' : '#d45500';
                 if (total === 0) { bar.style.minHeight = '0'; bar.style.background = '#eee'; }
-                bar.innerHTML = `<div class="tooltip">${month}: ${opened} opened, ${merged} merged</div>`;
+                const tip = bots > 0
+                    ? `${month}: ${opened} opened (${botOpened} by bots), ${merged} merged (${botMerged} by bots)`
+                    : `${month}: ${opened} opened, ${merged} merged`;
+                bar.innerHTML = `${botSegment(bots, total, h)}<div class="tooltip">${tip}</div>`;
                 prChart.appendChild(bar);
 
                 const lbl = document.createElement('span');
