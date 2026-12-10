@@ -27,6 +27,7 @@
         :where(#metrics) h1 { margin-bottom: 0.25rem; color: #1a1a2e; }
         .breadcrumb { color: #666; margin-bottom: 1.5rem; font-size: 0.9rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; }
         .breadcrumb .ext-link { color: #999; }
+        .generated-date { color: #666; font-size: 0.9rem; margin-bottom: 1.5rem; }
         .stats-bar {
             display: flex; gap: 1.5rem; margin-bottom: 2rem; flex-wrap: wrap;
         }
@@ -980,5 +981,17 @@
    Copyright&copy; the Apache Software Foundation. Licensed under the <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache License, Version 2.0</a><br/>
    Apache&reg; and the Apache logo are trademarks of The Apache Software Foundation.
 </div>
+<script>
+        fetch('data/projects.json')
+            .then(response => response.json())
+            .then(data => {
+                if (data.generated) {
+                    document.getElementById('generated-date').textContent =
+                        'Last updated: ' + new Date(data.generated).toLocaleDateString(
+                            undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+                }
+            })
+            .catch(() => {});
+    </script>
 </body>
 </html>
