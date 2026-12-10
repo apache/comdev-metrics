@@ -4,6 +4,7 @@ import json
 import argparse
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import UTC, datetime
 
@@ -189,35 +190,38 @@ def main():
 
     # Phase 2: Per-project mailing list collection
     if not args.skip_mailing_lists:
-        total = len(projects)
+        # A project owns its own cache file. Schedule it at most once.
+        mail_projects = list(dict.fromkeys(projects))
+        total = len(mail_projects)
         collected = 0
         skipped = 0
         ml_t0 = time.time()
         mail_times = project_times.setdefault("Mailing lists", {})
         if args.timestamp:
             stamp("Fetching mailing lists")
-        for i, project in enumerate(projects, 1):
+
+        def _collect_project(project):
+            started = time.time()
+            stats = collect_mailing_list_stats(project, config, mail_domain_map)
+            return project, stats, time.time() - started
+
+        def _project_results():
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                yield from pool.map(_collect_project, mail_projects)
+
+        reset_call_counter()
+        for i, (project, stats, p_dt) in enumerate(_project_results(), 1):
             if args.timestamp:
                 stamp(project)
-            status(f"[{i}/{total}] {project}: fetching mailing lists...")
-            reset_call_counter()
-            p_t0 = time.time()
-            stats = collect_mailing_list_stats(project, config, mail_domain_map)
-            p_dt = time.time() - p_t0
             mail_times[project] = p_dt
-            month_calls = get_call_counter()
             if stats:
                 active_count = len(stats["active_lists"])
                 total_msgs = sum(lst["messages"] for lst in stats["active_lists"])
                 write_json(project, stats, config)
                 collected += 1
-                # Use status_done so the timing/call-count line PERSISTS
-                # (status() uses \r and would be overwritten by the next
-                # project, hiding the very numbers we're measuring).
                 status_done(
                     f"[{i}/{total}] {project}: {active_count} active lists, "
-                    f"{total_msgs} messages "
-                    f"[{p_dt:.1f}s, {month_calls} per-month participant calls]"
+                    f"{total_msgs} messages [{p_dt:.1f}s]"
                 )
             else:
                 skipped += 1
@@ -227,10 +231,11 @@ def main():
         status(f"  mailing lists total time: {ml_dt:.1f}s")
 
         status_done(f"mailing lists: {collected} projects collected, {skipped} skipped (no activity)")
+        status_done(f"mailing lists: {get_call_counter()} per-month participant API calls")
 
         # Write mailing_summary.json for the overview page (avoids 200+ fetches)
         summary = []
-        for project_name in projects:
+        for project_name in mail_projects:
             project_file = json_dir / f"{project_name}.json"
             if project_file.exists():
                 try:
