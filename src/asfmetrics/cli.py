@@ -195,6 +195,7 @@ def main():
         total = len(mail_projects)
         collected = 0
         skipped = 0
+        failed = 0
         ml_t0 = time.time()
         mail_times = project_times.setdefault("Mailing lists", {})
         if args.timestamp:
@@ -202,18 +203,28 @@ def main():
 
         def _collect_project(project):
             started = time.time()
-            stats = collect_mailing_list_stats(project, config, mail_domain_map)
-            return project, stats, time.time() - started
+            stats = error = None
+            try:
+                stats = collect_mailing_list_stats(project, config, mail_domain_map)
+            except Exception as e:
+                # One bad project must not stop the others.
+                error = f"{type(e).__name__}: {e}"
+            return project, stats, error, time.time() - started
 
         def _project_results():
             with ThreadPoolExecutor(max_workers=4) as pool:
                 yield from pool.map(_collect_project, mail_projects)
 
         reset_call_counter()
-        for i, (project, stats, p_dt) in enumerate(_project_results(), 1):
+        for i, (project, stats, error, p_dt) in enumerate(_project_results(), 1):
             if args.timestamp:
                 stamp(project)
             mail_times[project] = p_dt
+            if error:
+                # Nothing is written, so the previous data file stays.
+                failed += 1
+                status_done(f"  ✗ {project}: {error} [{p_dt:.1f}s]")
+                continue
             if stats:
                 active_count = len(stats["active_lists"])
                 total_msgs = sum(lst["messages"] for lst in stats["active_lists"])
@@ -230,7 +241,7 @@ def main():
         ml_dt = time.time() - ml_t0
         status(f"  mailing lists total time: {ml_dt:.1f}s")
 
-        status_done(f"mailing lists: {collected} projects collected, {skipped} skipped (no activity)")
+        status_done(f"mailing lists: {collected} projects collected, {skipped} skipped (no activity), {failed} failed")
         status_done(f"mailing lists: {get_call_counter()} per-month participant API calls")
 
         # Write mailing_summary.json for the overview page (avoids 200+ fetches)
