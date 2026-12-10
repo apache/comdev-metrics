@@ -120,9 +120,9 @@ in `config.yml`:
 
 ```yaml
 project_overrides:
-  httpd:
+  apr:
     vcs: svn
-    svn_path: https://svn.apache.org/repos/asf/httpd/httpd/trunk
+    svn_path: https://svn.apache.org/repos/asf/apr/apr/trunk
 ```
 
 SVN-only projects can also be auto-detected from `repositories.json` —
