@@ -169,3 +169,31 @@ def test_result_from_a_cache_without_replies_still_builds():
     cache = {"lists": {"dev@x": {"list_name": "dev", "active_months": {THIS_MONTH: 3}}}}
     result = ML._build_result_from_cache("p", "x", "12M", cache)
     assert result["active_lists"][0]["replies_by_month"] == {}
+
+
+def test_failed_participant_backfill_marks_source_degraded(monkeypatch, config):
+    y, m = int(THIS_MONTH[:4]), int(THIS_MONTH[5:])
+    prev_y, prev_m = (y - 1, 12) if m == 1 else (y, m - 1)
+    previous_month = f"{prev_y}-{prev_m:02d}"
+    CACHE.save_cache("proj", {
+        "_schema": ML.SCHEMA_VERSION, "_fetched_at": "2020-01-01",
+        "_domain": "proj.apache.org",
+        "lists": {"dev@proj.apache.org": {
+            "list_name": "dev", "list_id": "dev@proj.apache.org", "messages": 4,
+            "participants": 1, "threads": 1,
+            "active_months": {previous_month: 4, THIS_MONTH: 1},
+            "participants_by_month": {THIS_MONTH: 1}, "replies_by_month": {},
+        }},
+    }, config, "mailing_lists")
+    monkeypatch.setattr(ML, "_fetch_current_month_stats_checked",
+                        lambda *a, **k: (_stats(), True))
+    monkeypatch.setattr(ML, "_participants_by_month_hybrid",
+                        lambda *a, **k: {THIS_MONTH: 2})
+    def failed_backfill(*args, failures=None, **kwargs):
+        if failures is not None:
+            failures.add(previous_month)
+        return 0
+
+    monkeypatch.setattr(ML, "_backfill_missing_participants", failed_backfill)
+    result = ML.collect_mailing_list_stats("proj", config)
+    assert result["source_status"]["status"] == "degraded"

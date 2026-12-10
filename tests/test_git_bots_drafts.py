@@ -183,4 +183,5 @@ def test_contributor_measures_stay_people_only():
 def test_schema_three_is_needed_for_bot_marking():
     """A cache from before bot marking has no way to tell which PRs were bots."""
     assert GA._cache_usable({"_schema": 2}) is False
-    assert GA._cache_usable({"_schema": 3}) is True
+    assert GA._cache_usable({"_schema": 3}) is False
+    assert GA._cache_usable({"_schema": 4}) is True

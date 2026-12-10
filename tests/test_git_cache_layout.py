@@ -171,6 +171,22 @@ def test_result_has_community_block():
     assert comm["pull_requests"]["open_at_end"][THIS_MONTH] == 1
 
 
+def test_pr_only_repo_is_kept_in_result_and_community():
+    cache = {
+        "_schema": GA.SCHEMA_VERSION,
+        "_repos": ["r"],
+        "repos_data": {"r": {}},
+        "prs": {"r": {
+            "1": {"c": f"{THIS_MONTH}-01T00:00:00Z", "v": 1},
+        }},
+    }
+    result = GA._build_result_from_cache("p", "github", cache, org="apache", repos=["r"])
+    assert [repo["repo_name"] for repo in result["active_repos"]] == ["r"]
+    assert result["totals"]["commits"] == 0
+    assert result["totals"]["prs_opened"] == 1
+    assert result["community"]["pull_requests"]["open_at_end"][THIS_MONTH] == 1
+
+
 def test_result_does_not_leak_author_counts_into_monthly_output():
     result = GA._build_result_from_cache("p", "github", _cache_with_prs(),
                                          org="apache", repos=["r"])

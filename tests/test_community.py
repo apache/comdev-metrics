@@ -28,7 +28,7 @@ def test_month_end_is_start_of_next_month():
 
 @pytest.mark.parametrize("value,ok", [
     ("2026-10-01T00:00:00Z", True), ("2026-10-01T00:00:00+00:00", True),
-    ("", False), (None, False), ("garbage", False),
+    ("2026-10-01T00:00:00", False), ("", False), (None, False), ("garbage", False),
 ])
 def test_parse_time(value, ok):
     assert (C.parse_time(value) is not None) is ok
@@ -286,6 +286,50 @@ def test_current_month_is_measured_up_to_now():
 def test_prs_across_repos_are_pooled():
     prs = {"a": {"1": _pr("2026-10-10T00:00:00Z")}, "b": {"1": _pr("2026-10-10T00:00:00Z")}}
     assert C.pr_health_metrics(prs, ["2026-10"], NOW)["open_at_end"]["2026-10"] == 2
+
+
+def test_first_review_metrics_coverage_and_rankings():
+    prs = {"r": {
+        "1": {"c": "2026-10-01T00:00:00Z", "m": "2026-10-01T10:00:00Z",
+              "r": "2026-10-01T02:00:00Z", "v": 1},
+        "2": {"c": "2026-10-01T00:00:00Z", "m": "2026-10-03T00:00:00Z",
+              "r": "2026-10-01T06:00:00Z", "v": 1},
+        "3": {"c": "2026-10-01T00:00:00Z", "m": "2026-10-02T00:00:00Z"},
+    }}
+    out = C.pr_health_metrics(prs, ["2026-10"], NOW)
+    assert out["median_hours_to_first_review"]["2026-10"] == 4.0
+    assert out["reviewed_n"]["2026-10"] == 2
+    assert out["review_coverage"] == {"checked": 2, "eligible": 3}
+    assert [p["number"] for p in out["fastest_merged"]] == ["1", "3", "2"]
+    assert [p["number"] for p in out["slowest_merged"]] == ["2", "3", "1"]
+
+
+def test_bad_review_before_creation_is_ignored():
+    prs = {"r": {"1": {
+        "c": "2026-10-02T00:00:00Z", "r": "2026-10-01T00:00:00Z", "v": 1,
+    }}}
+    out = C.pr_health_metrics(prs, ["2026-10"], NOW)
+    assert out["median_hours_to_first_review"]["2026-10"] is None
+
+
+def test_quarterly_metrics_recompute_unique_contributors_and_pr_medians():
+    data = {"r": _repo(
+        m2026_10={"alice": 2},
+        m2026_11={"alice": 1, "bob": 1},
+        m2026_12={"bob": 2},
+    )}
+    prs = {"r": {
+        "1": {"c": "2026-10-01T00:00:00Z", "m": "2026-10-01T10:00:00Z",
+              "r": "2026-10-01T02:00:00Z", "v": 1},
+        "2": {"c": "2026-11-01T00:00:00Z", "m": "2026-12-01T00:00:00Z",
+              "r": "2026-11-02T00:00:00Z", "v": 1},
+    }}
+    out = C.compute_community(data, prs, "2026-10", "2026-12", NOW)
+    q = out["quarterly"]
+    assert q["periods"] == ["2026-Q4"]
+    assert q["contributors"]["active"]["2026-Q4"] == 2
+    assert q["pull_requests"]["median_hours_to_merge"]["2026-Q4"] == 365.0
+    assert q["pull_requests"]["median_hours_to_first_review"]["2026-Q4"] == 13.0
 
 
 # --- compute_community ---------------------------------------------------

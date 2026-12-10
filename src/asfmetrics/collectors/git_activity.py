@@ -56,7 +56,8 @@ _COLLECTOR_NAME = "git"
 # A cache older than this is rebuilt with one full 12-month fetch.
 #   2: author_commits per month, per-PR records in "prs"
 #   3: PR records carry "b": 1 when a bot opened the pull request
-SCHEMA_VERSION = 3
+#   4: PR records carry first-review data and bounded review coverage
+SCHEMA_VERSION = 4
 
 # ---------------------------------------------------------------------------
 # GitHub API rate-limit tracking
@@ -71,6 +72,7 @@ RATE_LIMIT_FLOOR = 50
 # undercounting.
 DEFAULT_MAX_COMMIT_PAGES = 50
 DEFAULT_MAX_PR_PAGES = 30
+DEFAULT_MAX_REVIEW_PRS = 100
 PER_PAGE = 100
 
 # Global state for rate limit tracking
@@ -358,6 +360,37 @@ def _fetch_github_prs(
     return list(found.values()), truncated
 
 
+def _fetch_first_review(
+    org: str,
+    repo: str,
+    number: int,
+    author: str | None,
+    token: str | None = None,
+    errors: list[str] | None = None,
+) -> tuple[str | None, bool]:
+    """Return the first submitted review by someone other than the PR author."""
+    url = f"{GITHUB_API}/repos/{org}/{repo}/pulls/{number}/reviews"
+    _check_rate_limit()
+    try:
+        resp = httpx.get(url, headers=_github_headers(token), params={"per_page": 100}, timeout=30)
+        resp.raise_for_status()
+        _update_rate_limit(resp)
+        reviews = resp.json()
+    except (httpx.HTTPError, ValueError) as e:
+        if errors is not None:
+            errors.append(f"{org}/{repo} PR #{number} reviews: {e}")
+        return None, False
+    submitted = [
+        review.get("submitted_at")
+        for review in reviews
+        if review.get("submitted_at")
+        and review.get("state") != "PENDING"
+        and (review.get("user") or {}).get("login")
+        and (review.get("user") or {}).get("login") != author
+    ]
+    return (min(submitted), True) if submitted else (None, len(reviews) < 100)
+
+
 def _aggregate_github_monthly(
     repos: list[str],
     org: str,
@@ -367,9 +400,11 @@ def _aggregate_github_monthly(
     progress: str = "",
     max_commit_pages: int | None = DEFAULT_MAX_COMMIT_PAGES,
     max_pr_pages: int | None = DEFAULT_MAX_PR_PAGES,
+    max_review_prs: int = 0,
     bots: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset()),
     errors: list[str] | None = None,
     pr_store: dict | None = None,
+    known_prs: dict | None = None,
 ) -> tuple[dict, dict]:
     """Fetch GitHub data per-repo into monthly buckets.
 
@@ -425,6 +460,20 @@ def _aggregate_github_monthly(
         prs, prs_truncated = _fetch_github_prs(
             org, repo, since, token, max_pages=max_pr_pages, errors=errors
         )
+        review_calls = 0
+        known = (known_prs or {}).get(repo, {})
+        for pr in sorted(prs, key=lambda p: p.get("updated_at") or p["created_at"], reverse=True):
+            prior = known.get(str(pr["number"]), {})
+            if prior.get("r") or (prior.get("v") and prior.get("x")):
+                pr["review_checked"] = True
+                pr["first_review_at"] = prior.get("r")
+            elif max_review_prs and review_calls < max_review_prs and not pr.get("draft"):
+                review_calls += 1
+                first_review, checked = _fetch_first_review(
+                    org, repo, pr["number"], pr.get("author"), token, errors
+                )
+                pr["review_checked"] = checked
+                pr["first_review_at"] = first_review
 
         hit = [k for k, v in (("commits", commits_truncated), ("prs", prs_truncated)) if v]
         if hit:
@@ -446,6 +495,15 @@ def _aggregate_github_monthly(
                 if pr.get("draft"):
                     # Still a draft when fetched. Merged PRs are never drafts.
                     rec["d"] = 1
+                if pr.get("first_review_at"):
+                    rec["r"] = pr["first_review_at"]
+                if pr.get("review_checked"):
+                    rec["v"] = 1
+                prior = known.get(str(pr["number"]), {})
+                if "r" not in rec and prior.get("r"):
+                    rec["r"] = prior["r"]
+                if "v" not in rec and prior.get("v"):
+                    rec["v"] = prior["v"]
                 if is_bot(pr.get("author"), None, None, extra_bots, allow_bots):
                     rec["b"] = 1
                 records[str(pr["number"])] = rec
@@ -483,6 +541,13 @@ def _page_caps(config: dict) -> tuple[int | None, int | None]:
     )
 
 
+def _review_cap(config: dict) -> int:
+    """Maximum PR review-history requests per repository; zero disables reviews."""
+    return max(0, int(config.get("data_sources", {}).get("git", {}).get(
+        "max_review_prs", DEFAULT_MAX_REVIEW_PRS
+    )))
+
+
 
 def collect_github_activity(
     project: str,
@@ -513,8 +578,9 @@ def collect_github_activity(
         fresh_prs: dict = {}
         fresh, fresh_truncated = _aggregate_github_monthly(
             repos, org, since, token, project=project, progress=progress,
-            max_commit_pages=max_c, max_pr_pages=max_p, bots=bot_config(config),
-            errors=errors, pr_store=fresh_prs,
+            max_commit_pages=max_c, max_pr_pages=max_p, max_review_prs=_review_cap(config),
+            bots=bot_config(config),
+            errors=errors, pr_store=fresh_prs, known_prs=cache.get("prs", {}),
         )
 
         cached_repos = cache.get("repos_data", {})
@@ -537,6 +603,7 @@ def collect_github_activity(
                 prev_truncated.pop(repo_name, None)
         prev_truncated.update(fresh_truncated)
         cache["_truncated"] = prev_truncated
+        cache["_errors"] = errors
         if errors:
             # Keep the old date so the next run retries from the same point.
             print(f"\n    warning: {project}: {len(errors)} GitHub request(s) failed, "
@@ -553,7 +620,8 @@ def collect_github_activity(
     pr_store: dict = {}
     repos_data, truncated = _aggregate_github_monthly(
         repos, org, since, token, project=project, progress=progress,
-        max_commit_pages=max_c, max_pr_pages=max_p, bots=bot_config(config),
+        max_commit_pages=max_c, max_pr_pages=max_p, max_review_prs=_review_cap(config),
+        bots=bot_config(config),
         errors=errors, pr_store=pr_store,
     )
     if errors:
@@ -562,6 +630,7 @@ def collect_github_activity(
         if cache and "repos_data" in cache:
             # Keep the old cache. It is complete for what it holds; a partial
             # rebuild would replace good data with less.
+            cache["_errors"] = errors
             return _build_result_from_cache(project, "github", cache, org=org, repos=repos)
     # An empty _fetched_at makes the next run re-fetch the full window.
     fetched_at = "" if errors else datetime.now(UTC).strftime("%Y-%m-%d")
@@ -576,6 +645,7 @@ def collect_github_activity(
         "repos_data": repos_data,
         "prs": pr_store,
         "_truncated": truncated,
+        "_errors": errors,
     }
     CACHE.save_cache(project, cache_data, config, _COLLECTOR_NAME, indent=None)
     return _build_result_from_cache(project, "github", cache_data, org=org, repos=repos)
@@ -778,7 +848,9 @@ def _build_result_from_cache(
         # them apart from people's commits so the bot share can be shown.
         repo_bot_commits = sum(d.get("bot_commits", 0) for d in filtered.values())
         repo_commits = sum(d.get("commits", 0) for d in filtered.values()) + repo_bot_commits
-        if repo_commits == 0:
+        repo_prs_opened = sum(d.get("prs_opened", 0) for d in filtered.values())
+        repo_prs_merged = sum(d.get("prs_merged", 0) for d in filtered.values())
+        if repo_commits == 0 and repo_prs_opened == 0 and repo_prs_merged == 0:
             continue
         total_bot_commits += repo_bot_commits
 
@@ -788,8 +860,8 @@ def _build_result_from_cache(
             all_committers.update(d.get("committer_list", []))
 
         total_commits += repo_commits
-        total_prs_opened += sum(d.get("prs_opened", 0) for d in filtered.values())
-        total_prs_merged += sum(d.get("prs_merged", 0) for d in filtered.values())
+        total_prs_opened += repo_prs_opened
+        total_prs_merged += repo_prs_merged
 
         # Build output monthly (strip committer_list and author_commits)
         output_monthly = {}
@@ -850,6 +922,19 @@ def _build_result_from_cache(
             result["truncated_repos"] = truncated
     elif vcs == "svn":
         result["svn_url"] = svn_url or cache.get("_svn_url", "")
+
+    if vcs == "github":
+        no_repos = not (repos or cache.get("_repos", []))
+        degraded = bool(cache.get("_errors") or result.get("truncated"))
+        result["source_status"] = {
+            "status": "n/a" if no_repos else "degraded" if degraded else "ok",
+            "detail": "no repositories configured" if no_repos else
+                      "request errors" if cache.get("_errors") else
+                      "pagination cap reached" if result.get("truncated") else
+                      "all configured repositories collected",
+        }
+    else:
+        result["source_status"] = {"status": "ok", "detail": "Subversion log collected"}
 
     # Contributor and pull request health numbers. Only repos that appear in
     # the result count, so they match the commit totals above.

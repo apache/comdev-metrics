@@ -4,6 +4,7 @@ import json
 import argparse
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import UTC, datetime
 
@@ -196,16 +197,19 @@ def main():
         mail_times = project_times.setdefault("Mailing lists", {})
         if args.timestamp:
             stamp("Fetching mailing lists")
-        for i, project in enumerate(projects, 1):
+        def _collect_project(project):
+            started = time.time()
+            stats = collect_mailing_list_stats(project, config, mail_domain_map)
+            return project, stats, time.time() - started
+
+        reset_call_counter()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            project_results = list(pool.map(_collect_project, projects))
+
+        for i, (project, stats, p_dt) in enumerate(project_results, 1):
             if args.timestamp:
                 stamp(project)
-            status(f"[{i}/{total}] {project}: fetching mailing lists...")
-            reset_call_counter()
-            p_t0 = time.time()
-            stats = collect_mailing_list_stats(project, config, mail_domain_map)
-            p_dt = time.time() - p_t0
             mail_times[project] = p_dt
-            month_calls = get_call_counter()
             if stats:
                 active_count = len(stats["active_lists"])
                 total_msgs = sum(lst["messages"] for lst in stats["active_lists"])
@@ -216,8 +220,7 @@ def main():
                 # project, hiding the very numbers we're measuring).
                 status_done(
                     f"[{i}/{total}] {project}: {active_count} active lists, "
-                    f"{total_msgs} messages "
-                    f"[{p_dt:.1f}s, {month_calls} per-month participant calls]"
+                    f"{total_msgs} messages [{p_dt:.1f}s]"
                 )
             else:
                 skipped += 1
@@ -227,6 +230,7 @@ def main():
         status(f"  mailing lists total time: {ml_dt:.1f}s")
 
         status_done(f"mailing lists: {collected} projects collected, {skipped} skipped (no activity)")
+        status_done(f"mailing lists: {get_call_counter()} per-month participant API calls")
 
         # Write mailing_summary.json for the overview page (avoids 200+ fetches)
         summary = []
@@ -273,10 +277,16 @@ def main():
             try:
                 progress_str = f"[{i}/{total}] "
                 git_stats = collect_git_activity(project, config, progress=progress_str)
-                if git_stats and git_stats.get("totals", {}).get("commits", 0) > 0:
+                totals = git_stats.get("totals", {}) if git_stats else {}
+                has_activity = (
+                    totals.get("commits", 0) > 0
+                    or totals.get("prs_opened", 0) > 0
+                    or totals.get("prs_merged", 0) > 0
+                )
+                if git_stats and has_activity:
                     write_json(f"{project}_git", git_stats, config)
-                    commits = git_stats["totals"]["commits"]
-                    committers = git_stats["totals"]["committers"]
+                    commits = totals["commits"]
+                    committers = totals["committers"]
                     p_dt = time.time() - p_t0
                     msg = f"[{i}/{total}] {project}: {commits} commits, {committers} committers [{p_dt:.1f}s]"
                     # With --timestamp, keep each line so per-project times stay visible
