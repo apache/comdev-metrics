@@ -27,6 +27,7 @@
         :where(#metrics) h1 { margin-bottom: 0.25rem; color: #1a1a2e; }
         .breadcrumb { color: #666; margin-bottom: 1.5rem; font-size: 0.9rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; }
         .breadcrumb .ext-link { color: #999; }
+        .generated-date { color: #666; font-size: 0.9rem; margin-bottom: 1.5rem; }
         .stats-bar {
             display: flex; gap: 1.5rem; margin-bottom: 2rem; flex-wrap: wrap;
         }
@@ -113,6 +114,7 @@
 
     <div class="breadcrumb"><a href="index.html">← All Projects</a><span class="ext-link" id="pao-link"></span></div>
     <h1 id="project-title">Loading...</h1>
+    <p id="generated-date" class="generated-date"></p>
     <div id="loading">Loading project data...</div>
     <div id="error"></div>
     <div id="app" style="display:none">
@@ -1079,5 +1081,16 @@
    Copyright&copy; the Apache Software Foundation. Licensed under the <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache License, Version 2.0</a><br/>
    Apache&reg; and the Apache logo are trademarks of The Apache Software Foundation.
 </div>
+<script>
+    fetch('data/_cache/committees.json')
+        .then(response => {
+            const lastMod = response.headers.get('Last-Modified');
+            if (lastMod) {
+                document.getElementById('generated-date').textContent =
+                    `Data generated: ${new Date(lastMod).toLocaleDateString('en-US', {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'})}`;
+            }
+        })
+        .catch(() => {});
+</script>
 </body>
 </html>
