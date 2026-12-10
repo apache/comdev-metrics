@@ -651,6 +651,11 @@
                 'Median time from opening to merge, for pull requests merged in the month.',
                 months, pr.median_hours_to_merge || {}, fmtDuration, partial));
         }
+        if (pr?.review_coverage?.checked) {
+            tbody.appendChild(communityRow('Median time to first review',
+                'Time from opening to the first submitted review by another person. Sampled PRs only.',
+                months, pr.median_hours_to_first_review, fmtDuration, partial));
+        }
         if (lastStableRelease) {
             const ago = Math.floor((Date.now() - new Date(lastStableRelease).getTime()) / 86400000);
             tbody.appendChild(communitySingleRow('Days since last release',
@@ -660,6 +665,10 @@
 
         const notes = [];
         if (vcs === 'svn') notes.push('Pull request measures are not available for Subversion projects.');
+        if (pr?.review_coverage?.eligible) {
+            const {checked, eligible} = pr.review_coverage;
+            notes.push(`Review history checked for ${checked} of ${eligible} collected PRs.`);
+        }
         if (!c.concentration || Object.values(c.concentration).every(v => v === null)) {
             notes.push('Some measures appear after the next full data collection.');
         }

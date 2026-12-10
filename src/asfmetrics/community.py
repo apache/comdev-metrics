@@ -32,7 +32,8 @@ def parse_time(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.astimezone(UTC) if parsed.tzinfo else None
     except (ValueError, TypeError, AttributeError):
         return None
 
@@ -63,6 +64,35 @@ def _round(value: float | None, digits: int = 1) -> float | None:
 
 
 # --- Pull request counts per month ---
+
+def _first_review_metrics(prs: dict, months: list[str]) -> dict:
+    """Group the raw review latencies by when the review was submitted."""
+    samples: dict[str, list[float]] = {month: [] for month in months}
+    checked = eligible = 0
+    for records in prs.values():
+        for rec in records.values():
+            created = parse_time(rec.get("c"))
+            if rec.get("d") or created is None:
+                continue
+            eligible += 1
+            checked += bool(rec.get("v"))
+            review = parse_time(rec.get("r"))
+            if review is None or review < created:
+                continue
+            month = review.strftime("%Y-%m")
+            if month in samples:
+                hours = (review - created).total_seconds() / 3600
+                samples[month].append(hours)
+                quarter = f"{review.year}-Q{(review.month - 1) // 3 + 1}"
+                samples.setdefault(quarter, []).append(hours)
+    return {
+        "median_hours_to_first_review": {
+            period: _round(median(hours)) if hours else None for period, hours in samples.items()
+        },
+        "reviewed_n": {period: len(hours) for period, hours in samples.items()},
+        "review_coverage": {"checked": checked, "eligible": eligible},
+    }
+
 
 def pr_monthly_counts(pr_records: dict) -> dict[str, dict]:
     """Count pull requests per month for one repo.
@@ -268,6 +298,7 @@ def pr_health_metrics(prs: dict, months: list[str], now: datetime | None = None)
         "stale_share": stale_share,
         "median_hours_to_merge": median_merge,
         "merged_n": merged_n,
+        **_first_review_metrics(prs, months),
         "stale_days": STALE_DAYS,
     }
 

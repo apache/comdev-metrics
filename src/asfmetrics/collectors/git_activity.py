@@ -56,7 +56,8 @@ _COLLECTOR_NAME = "git"
 # A cache older than this is rebuilt with one full 12-month fetch.
 #   2: author_commits per month, per-PR records in "prs"
 #   3: PR records carry "b": 1 when a bot opened the pull request
-SCHEMA_VERSION = 3
+#   4: PR records carry first-review data and bounded review coverage
+SCHEMA_VERSION = 4
 
 # ---------------------------------------------------------------------------
 # GitHub API rate-limit tracking
@@ -71,6 +72,7 @@ RATE_LIMIT_FLOOR = 50
 # undercounting.
 DEFAULT_MAX_COMMIT_PAGES = 50
 DEFAULT_MAX_PR_PAGES = 30
+DEFAULT_MAX_REVIEW_PRS = 100
 PER_PAGE = 100
 
 # Global state for rate limit tracking
@@ -358,6 +360,34 @@ def _fetch_github_prs(
     return list(found.values()), truncated
 
 
+def _fetch_first_review(
+    org: str,
+    repo: str,
+    number: int,
+    author: str | None,
+    token: str | None = None,
+) -> tuple[str | None, bool]:
+    """Return the first submitted review by someone other than the PR author."""
+    url = f"{GITHUB_API}/repos/{org}/{repo}/pulls/{number}/reviews"
+    _check_rate_limit()
+    try:
+        resp = httpx.get(url, headers=_github_headers(token), params={"per_page": 100}, timeout=30)
+        resp.raise_for_status()
+        _update_rate_limit(resp)
+        reviews = resp.json()
+    except (httpx.HTTPError, ValueError):
+        return None, False
+    submitted = [
+        review.get("submitted_at")
+        for review in reviews
+        if review.get("submitted_at")
+        and review.get("state") != "PENDING"
+        and (review.get("user") or {}).get("login")
+        and (review.get("user") or {}).get("login") != author
+    ]
+    return (min(submitted), True) if submitted else (None, len(reviews) < 100)
+
+
 def _aggregate_github_monthly(
     repos: list[str],
     org: str,
@@ -367,9 +397,11 @@ def _aggregate_github_monthly(
     progress: str = "",
     max_commit_pages: int | None = DEFAULT_MAX_COMMIT_PAGES,
     max_pr_pages: int | None = DEFAULT_MAX_PR_PAGES,
+    max_review_prs: int = 0,
     bots: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset()),
     errors: list[str] | None = None,
     pr_store: dict | None = None,
+    known_prs: dict | None = None,
 ) -> tuple[dict, dict]:
     """Fetch GitHub data per-repo into monthly buckets.
 
@@ -378,7 +410,8 @@ def _aggregate_github_monthly(
 
     If ``pr_store`` is given, it is filled with one record per pull request:
     {repo_name: {number: {"c": created, "m": merged, "x": closed, "d": 1, "b": 1}}}.
-    "b" marks a pull request opened by a bot.
+    "b" marks a pull request opened by a bot. "r" is its first review timestamp,
+    and "v" marks review history that was checked.
     Pull request counts are worked out from these records when the result is
     built, so they stay right when a PR changes state in a later month.
 
@@ -425,7 +458,6 @@ def _aggregate_github_monthly(
         prs, prs_truncated = _fetch_github_prs(
             org, repo, since, token, max_pages=max_pr_pages, errors=errors
         )
-
         hit = [k for k, v in (("commits", commits_truncated), ("prs", prs_truncated)) if v]
         if hit:
             truncated[repo] = hit
@@ -437,7 +469,9 @@ def _aggregate_github_monthly(
             sys.stdout.flush()
         if pr_store is not None and prs:
             records = pr_store.setdefault(repo, {})
-            for pr in prs:
+            known = (known_prs or {}).get(repo, {})
+            review_calls = 0
+            for pr in sorted(prs, key=lambda p: p.get("updated_at") or p["created_at"], reverse=True):
                 rec = {"c": pr["created_at"]}
                 if pr.get("merged_at"):
                     rec["m"] = pr["merged_at"]
@@ -446,6 +480,20 @@ def _aggregate_github_monthly(
                 if pr.get("draft"):
                     # Still a draft when fetched. Merged PRs are never drafts.
                     rec["d"] = 1
+                else:
+                    prior = known.get(str(pr["number"]), {})
+                    first_review = prior.get("r")
+                    checked = bool(first_review or (prior.get("v") and prior.get("x") == rec.get("x")
+                                                    and "x" in rec))
+                    if not checked and review_calls < max_review_prs:
+                        review_calls += 1
+                        first_review, checked = _fetch_first_review(
+                            org, repo, pr["number"], pr.get("author"), token
+                        )
+                    if first_review:
+                        rec["r"] = first_review
+                    if checked:
+                        rec["v"] = 1
                 if is_bot(pr.get("author"), None, None, extra_bots, allow_bots):
                     rec["b"] = 1
                 records[str(pr["number"])] = rec
@@ -483,6 +531,13 @@ def _page_caps(config: dict) -> tuple[int | None, int | None]:
     )
 
 
+def _review_cap(config: dict) -> int:
+    """Maximum PR review-history requests per repository; zero disables reviews."""
+    return max(0, int(config.get("data_sources", {}).get("git", {}).get(
+        "max_review_prs", DEFAULT_MAX_REVIEW_PRS
+    )))
+
+
 
 def collect_github_activity(
     project: str,
@@ -513,8 +568,9 @@ def collect_github_activity(
         fresh_prs: dict = {}
         fresh, fresh_truncated = _aggregate_github_monthly(
             repos, org, since, token, project=project, progress=progress,
-            max_commit_pages=max_c, max_pr_pages=max_p, bots=bot_config(config),
-            errors=errors, pr_store=fresh_prs,
+            max_commit_pages=max_c, max_pr_pages=max_p, max_review_prs=_review_cap(config),
+            bots=bot_config(config),
+            errors=errors, pr_store=fresh_prs, known_prs=cache.get("prs", {}),
         )
 
         cached_repos = cache.get("repos_data", {})
@@ -553,7 +609,8 @@ def collect_github_activity(
     pr_store: dict = {}
     repos_data, truncated = _aggregate_github_monthly(
         repos, org, since, token, project=project, progress=progress,
-        max_commit_pages=max_c, max_pr_pages=max_p, bots=bot_config(config),
+        max_commit_pages=max_c, max_pr_pages=max_p, max_review_prs=_review_cap(config),
+        bots=bot_config(config),
         errors=errors, pr_store=pr_store,
     )
     if errors:

@@ -28,7 +28,7 @@ def test_month_end_is_start_of_next_month():
 
 @pytest.mark.parametrize("value,ok", [
     ("2026-10-01T00:00:00Z", True), ("2026-10-01T00:00:00+00:00", True),
-    ("", False), (None, False), ("garbage", False),
+    ("2026-10-01T00:00:00", False), ("", False), (None, False), ("garbage", False),
 ])
 def test_parse_time(value, ok):
     assert (C.parse_time(value) is not None) is ok
@@ -229,6 +229,29 @@ def test_open_at_month_end_and_age():
     assert out["median_open_age_days"]["2026-09"] == pytest.approx(25.5)
     # End of October (Nov 1): PR 1 is 61 days, PR 3 is 12 days.
     assert out["median_open_age_days"]["2026-10"] == pytest.approx(36.5)
+
+
+def test_first_review_metrics_and_coverage():
+    prs = {"r": {
+        "1": {"c": "2026-10-01T00:00:00Z", "m": "2026-10-01T10:00:00Z",
+              "r": "2026-10-01T02:00:00Z", "v": 1},
+        "2": {"c": "2026-10-01T00:00:00Z", "m": "2026-10-03T00:00:00Z",
+              "r": "2026-10-01T06:00:00Z", "v": 1},
+        "3": {"c": "2026-10-01T00:00:00Z", "m": "2026-10-02T00:00:00Z"},
+    }}
+    out = C.pr_health_metrics(prs, ["2026-10"], NOW)
+    assert out["median_hours_to_first_review"]["2026-10"] == 4.0
+    assert out["reviewed_n"]["2026-10"] == 2
+    assert out["review_coverage"] == {"checked": 2, "eligible": 3}
+    assert out["median_hours_to_first_review"]["2026-Q4"] == 4.0
+
+
+def test_bad_review_before_creation_is_ignored():
+    prs = {"r": {"1": {
+        "c": "2026-10-02T00:00:00Z", "r": "2026-10-01T00:00:00Z", "v": 1,
+    }}}
+    out = C.pr_health_metrics(prs, ["2026-10"], NOW)
+    assert out["median_hours_to_first_review"]["2026-10"] is None
 
 
 def test_pr_open_exactly_at_month_end_counts_as_open():

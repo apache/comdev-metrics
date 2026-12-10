@@ -183,4 +183,28 @@ def test_contributor_measures_stay_people_only():
 def test_schema_three_is_needed_for_bot_marking():
     """A cache from before bot marking has no way to tell which PRs were bots."""
     assert GA._cache_usable({"_schema": 2}) is False
-    assert GA._cache_usable({"_schema": 3}) is True
+    assert GA._cache_usable({"_schema": 3}) is False
+    assert GA._cache_usable({"_schema": 4}) is True
+
+
+def test_review_request_cap_skips_drafts_and_reuses_cached_reviews(monkeypatch):
+    def pr(number, draft=False):
+        return {"number": number, "created_at": f"2026-10-0{number}T00:00:00Z", "draft": draft}
+
+    monkeypatch.setattr(GA, "_fetch_github_commits", lambda *a, **kw: ([], False))
+    monkeypatch.setattr(GA, "_fetch_github_prs", lambda *a, **kw: ([pr(1), pr(2), pr(3), pr(4, True)], False))
+    calls = []
+    review_at = "2026-10-05T00:00:00Z"
+
+    def fetch_review(org, repo, number, author, token):
+        calls.append(number)
+        return review_at, True
+
+    monkeypatch.setattr(GA, "_fetch_first_review", fetch_review)
+    store = {}
+    GA._aggregate_github_monthly(["x"], "apache", SINCE, None, max_review_prs=1,
+                                pr_store=store, known_prs={"x": {"3": {"r": review_at, "v": 1}}})
+
+    assert calls == [2]
+    assert store["x"]["2"]["r"] == store["x"]["3"]["r"] == review_at
+    assert "v" not in store["x"]["1"] and "v" not in store["x"]["4"]
