@@ -92,6 +92,9 @@
             display: flex; gap: 2px; font-size: 0.7rem; color: #999;
         }
         .chart-labels span { flex: 1; text-align: center; }
+        .period-toggle { display:flex;gap:0.4rem;margin-bottom:0.8rem; }
+        .period-toggle button { border:1px solid #ccc;background:white;border-radius:4px;padding:0.3rem 0.7rem;cursor:pointer; }
+        .period-toggle button[aria-pressed="true"] { background:#d45500;color:white;border-color:#d45500; }
         #loading { color: #999; font-style: italic; padding: 2rem; text-align: center; }
         #error { color: #dc3545; display: none; padding: 2rem; text-align: center; }
             #metrics { padding-top: 1rem; }
@@ -197,6 +200,10 @@
 
     <div class="section" id="community-section" style="display:none">
         <h2>Contributors and Pull Requests</h2>
+        <div class="period-toggle" role="group" aria-label="Community metric period">
+            <button type="button" id="monthly-toggle" aria-pressed="true">Monthly</button>
+            <button type="button" id="quarterly-toggle" aria-pressed="false">Quarterly</button>
+        </div>
         <p id="community-note" style="font-size:0.85rem;color:#666;margin-bottom:0.8rem"></p>
         <table id="community-table">
             <thead><tr>
@@ -208,7 +215,7 @@
             <tbody></tbody>
         </table>
         <p style="font-size:0.8rem;color:#666;margin-top:0.8rem">
-            These are counts, not a score. The current month is partial and shown lighter.
+            These are counts, not a score. The current period is partial and shown lighter.
             <a href="about.html#community-measures">How each measure is defined</a>.
         </p>
     </div>
@@ -390,7 +397,9 @@
                     `;
                     document.getElementById('git-stats').innerHTML = statsHtml;
                     renderExcluded(git.totals, git.excluded);
-                    renderCommunity(git.community, git.vcs);
+                    communityData = git.community;
+                    communityVcs = git.vcs;
+                    renderCommunity(communityData, communityVcs);
 
                     // Repos table (like mailing lists)
                     const gitTbody = document.querySelector('#git-repos-table tbody');
@@ -495,6 +504,19 @@
     }
 
     let lastStableRelease = null;
+    let communityData = null;
+    let communityVcs = null;
+    let communityPeriod = 'monthly';
+
+    document.getElementById('monthly-toggle').addEventListener('click', () => setCommunityPeriod('monthly'));
+    document.getElementById('quarterly-toggle').addEventListener('click', () => setCommunityPeriod('quarterly'));
+
+    function setCommunityPeriod(period) {
+        communityPeriod = period;
+        document.getElementById('monthly-toggle').setAttribute('aria-pressed', String(period === 'monthly'));
+        document.getElementById('quarterly-toggle').setAttribute('aria-pressed', String(period === 'quarterly'));
+        renderCommunity(communityData, communityVcs);
+    }
 
     // Newest release whose name does not look like a pre-release.
     function latestStableRelease(releases) {
@@ -515,7 +537,8 @@
     // values: {month: number|null}. fmt formats one value. higherIsBetter
     // is null when neither direction is good or bad.
     function communityRow(label, help, months, values, fmt, partial) {
-        const complete = months.filter(m => m !== partial);
+        const partials = Array.isArray(partial) ? partial : [partial];
+        const complete = months.filter(m => !partials.includes(m));
         const latestMonth = complete[complete.length - 1];
         const priorMonth = complete[complete.length - 2];
         const latest = values[latestMonth];
@@ -530,7 +553,7 @@
         const bars = months.map(m => {
             const v = values[m];
             const h = (v === null || v === undefined) ? 0 : Math.max(2, (v / max) * 28);
-            const style = `height:${h}px;${m === partial ? 'opacity:0.4;' : ''}`;
+            const style = `height:${h}px;${partials.includes(m) ? 'opacity:0.4;' : ''}`;
             const shown = (v === null || v === undefined) ? 'no data' : fmt(v);
             return `<div class="bar" style="${style}" title="${m}: ${shown}"></div>`;
         }).join('');
@@ -607,10 +630,15 @@
 
     function renderCommunity(community, vcs) {
         if (!community || !community.months) return;
-        const months = community.months;
-        const partial = community.partial_month;
-        const c = community.contributors || {};
-        const pr = community.pull_requests;
+        const quarterly = communityPeriod === 'quarterly' && community.quarterly;
+        const view = quarterly || community;
+        const months = quarterly ? quarterly.periods : community.months;
+        const partial = quarterly ? [...(quarterly.incomplete_periods || []), quarterly.partial_period] : community.partial_month;
+        const c = {...community.contributors, ...view.contributors};
+        const pr = community.pull_requests ? {...community.pull_requests, ...view.pull_requests} : null;
+        const period = quarterly ? 'quarter' : 'month';
+        document.querySelector('#community-table thead th:nth-child(2)').textContent = `Last full ${period}`;
+        document.getElementById('quarterly-toggle').disabled = !community.quarterly;
         const tbody = document.querySelector('#community-table tbody');
         tbody.innerHTML = '';
         const int = v => String(Math.round(v));
@@ -618,10 +646,10 @@
         const days = v => `${v.toFixed(1)} days`;
 
         tbody.appendChild(communityRow('Active contributors',
-            'People with at least one commit in the month.', months, c.active || {}, int, partial));
+            `People with at least one commit in the ${period}.`, months, c.active || {}, int, partial));
         if (c.new && Object.values(c.new).some(v => v !== null)) {
             tbody.appendChild(communityRow('New contributors',
-                `People whose first commit we have seen falls in the month (history from ${c.history_start}).`,
+                `People whose first commit we have seen falls in the ${period} (history from ${c.history_start}).`,
                 months, c.new, int, partial));
         }
         if (c.concentration && Object.values(c.concentration).some(v => v !== null)) {
@@ -639,16 +667,16 @@
         }
         if (pr) {
             tbody.appendChild(communityRow('Open pull requests',
-                'Pull requests still open at the end of the month. Drafts are left out.',
+                `Pull requests still open at the end of the ${period}. Drafts are left out.`,
                 months, pr.open_at_end || {}, int, partial));
             tbody.appendChild(communityRow('Median age of open pull requests',
-                'Median days open, for pull requests open at the end of the month.',
+                `Median days open, for pull requests open at the end of the ${period}.`,
                 months, pr.median_open_age_days || {}, days, partial));
             tbody.appendChild(communityRow('Stale pull requests',
                 `Share of open pull requests that have been open ${pr.stale_days} days or more.`,
                 months, pr.stale_share || {}, pct, partial));
             tbody.appendChild(communityRow('Median time to merge',
-                'Median time from opening to merge, for pull requests merged in the month.',
+                `Median time from opening to merge, for pull requests merged in the ${period}.`,
                 months, pr.median_hours_to_merge || {}, fmtDuration, partial));
         }
         if (lastStableRelease) {
@@ -659,6 +687,7 @@
         }
 
         const notes = [];
+        if (quarterly) notes.push('Calendar quarters; incomplete quarters are shown lighter and excluded from comparisons.');
         if (vcs === 'svn') notes.push('Pull request measures are not available for Subversion projects.');
         if (!c.concentration || Object.values(c.concentration).every(v => v === null)) {
             notes.push('Some measures appear after the next full data collection.');

@@ -301,3 +301,20 @@ def test_compute_community_shape():
 def test_compute_community_without_pr_records_leaves_out_pull_requests():
     out = C.compute_community({}, None, "2026-08", "2026-10", NOW)
     assert "pull_requests" not in out
+
+
+def test_quarterly_metrics_recompute_unique_contributors_and_pr_medians():
+    data = {"r": _repo(
+        m2026_10={"alice": 2},
+        m2026_11={"alice": 1, "bob": 1},
+        m2026_12={"bob": 2},
+    )}
+    prs = {"r": {
+        "1": {"c": "2026-10-01T00:00:00Z", "m": "2026-10-01T10:00:00Z"},
+        "2": {"c": "2026-11-01T00:00:00Z", "m": "2026-12-01T00:00:00Z"},
+    }}
+    out = C.compute_community(data, prs, "2026-10", "2026-12", datetime(2026, 12, 10, tzinfo=UTC))
+    q = out["quarterly"]
+    assert q["periods"] == ["2026-Q4"]
+    assert q["contributors"]["active"]["2026-Q4"] == 2
+    assert q["pull_requests"]["median_hours_to_merge"]["2026-Q4"] == 365.0
