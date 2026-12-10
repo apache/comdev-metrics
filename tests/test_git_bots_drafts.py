@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 
 from asfmetrics import community
@@ -183,4 +184,94 @@ def test_contributor_measures_stay_people_only():
 def test_schema_three_is_needed_for_bot_marking():
     """A cache from before bot marking has no way to tell which PRs were bots."""
     assert GA._cache_usable({"_schema": 2}) is False
-    assert GA._cache_usable({"_schema": 3}) is True
+    assert GA._cache_usable({"_schema": 3}) is False
+    assert GA._cache_usable({"_schema": 4}) is True
+
+
+def test_review_request_cap_skips_drafts_and_reuses_cached_reviews(monkeypatch):
+    def pr(number, draft=False):
+        return {"number": number, "created_at": f"2026-10-0{number}T00:00:00Z", "draft": draft}
+
+    monkeypatch.setattr(GA, "_fetch_github_commits", lambda *a, **kw: ([], False))
+    monkeypatch.setattr(GA, "_fetch_github_prs", lambda *a, **kw: ([pr(1), pr(2), pr(3), pr(4, True)], False))
+    calls = []
+    review_at = "2026-10-05T00:00:00Z"
+
+    def fetch_review(org, repo, number, author, token, bots):
+        calls.append(number)
+        return review_at, True
+
+    monkeypatch.setattr(GA, "_fetch_first_review", fetch_review)
+    store = {}
+    GA._aggregate_github_monthly(["x"], "apache", SINCE, None, max_review_prs=1,
+                                pr_store=store, known_prs={"x": {"3": {"r": review_at, "v": 1}}})
+
+    assert calls == [2]
+    assert store["x"]["2"]["r"] == store["x"]["3"]["r"] == review_at
+    assert "v" not in store["x"]["1"] and "v" not in store["x"]["4"]
+
+
+def _run_reviews(monkeypatch, prs, results, known=None, cap=10):
+    """One collection run. Returns (PR numbers looked up, stored records)."""
+    monkeypatch.setattr(GA, "_fetch_github_commits", lambda *a, **kw: ([], False))
+    monkeypatch.setattr(GA, "_fetch_github_prs", lambda *a, **kw: (prs, False))
+    calls = []
+
+    def fetch_review(org, repo, number, author, token, bots):
+        calls.append(number)
+        return results.get(number, (None, True))
+
+    monkeypatch.setattr(GA, "_fetch_first_review", fetch_review)
+    store = {}
+    GA._aggregate_github_monthly(["x"], "apache", SINCE, None, max_review_prs=cap,
+                                 pr_store=store, known_prs=known)
+    return calls, store
+
+
+def _open_pr(number, updated):
+    return {"number": number, "created_at": "2026-10-01T00:00:00Z", "updated_at": updated,
+            "state": "open"}
+
+
+def test_unreviewed_open_prs_do_not_use_up_the_cap_again(monkeypatch):
+    prs = [_open_pr(1, "2026-10-03T00:00:00Z"), _open_pr(2, "2026-10-02T00:00:00Z")]
+    calls, store = _run_reviews(monkeypatch, prs, {}, cap=1)
+    assert calls == [1]
+    calls, store = _run_reviews(monkeypatch, prs, {}, known=store, cap=1)
+    assert calls == [2]
+    calls, store = _run_reviews(monkeypatch, prs, {}, known=store, cap=1)
+    assert calls == []
+    assert store["x"]["1"]["v"] == store["x"]["2"]["v"] == 1
+
+
+def test_updated_pr_is_looked_up_again(monkeypatch):
+    _, store = _run_reviews(monkeypatch, [_open_pr(1, "2026-10-02T00:00:00Z")], {})
+    review_at = "2026-10-04T00:00:00Z"
+    calls, store = _run_reviews(monkeypatch, [_open_pr(1, review_at)], {1: (review_at, True)},
+                                known=store)
+    assert calls == [1]
+    assert store["x"]["1"]["r"] == review_at and "u" not in store["x"]["1"]
+
+
+def test_failed_lookup_is_retried_and_incomplete_one_waits_for_an_update(monkeypatch):
+    prs = [_open_pr(1, "2026-10-02T00:00:00Z"), _open_pr(2, "2026-10-02T00:00:00Z")]
+    results = {1: None, 2: (None, False)}
+    _, store = _run_reviews(monkeypatch, prs, results)
+    assert "v" not in store["x"]["1"] and "v" not in store["x"]["2"]
+    calls, _ = _run_reviews(monkeypatch, prs, results, known=store)
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("reviews, expected", [
+    ([("copilot-pull-request-reviewer[bot]", "COMMENTED", 1), ("alice", "APPROVED", 2),
+      ("bob", "COMMENTED", 3), ("carol", "APPROVED", 4)], ("2026-10-03T00:00:00Z", True)),
+    ([("asfgit", "APPROVED", 1), ("project-bot", "COMMENTED", 2)], (None, True)),
+    ([("asfgit", "COMMENTED", 1)] * 100, (None, False)),
+])
+def test_first_review_skips_the_author_and_bots(monkeypatch, reviews, expected):
+    payload = [{"user": {"login": login}, "state": state,
+                "submitted_at": f"2026-10-0{day}T00:00:00Z"} for login, state, day in reviews]
+    request = httpx.Request("GET", "https://api.github.com")
+    monkeypatch.setattr(GA.httpx, "get",
+                        lambda *a, **kw: httpx.Response(200, json=payload, request=request))
+    assert GA._fetch_first_review("apache", "x", 1, "alice") == expected
