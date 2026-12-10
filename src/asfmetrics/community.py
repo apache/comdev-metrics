@@ -219,6 +219,33 @@ def contributor_metrics(repos_data: dict, months: list[str]) -> dict:
 
 # --- Pull requests ---
 
+def _merge_rankings(prs: dict, months: list[str]) -> dict:
+    """Rank non-draft pull requests merged in the displayed window."""
+    eligible_months = set(months)
+    completed = []
+    for repo, records in prs.items():
+        for number, record in records.items():
+            if record.get("d"):
+                continue
+            created = parse_time(record.get("c"))
+            merged = parse_time(record.get("m"))
+            if (created is not None and merged is not None and merged >= created
+                    and merged.strftime("%Y-%m") in eligible_months):
+                completed.append(((merged - created).total_seconds(), repo, str(number)))
+    completed.sort()
+
+    def describe(entries):
+        return [
+            {"repo": repo, "number": number, "hours_to_merge": _round(seconds / 3600)}
+            for seconds, repo, number in entries
+        ]
+
+    return {
+        "fastest_merged": describe(completed[:5]),
+        "slowest_merged": describe(reversed(completed[-5:])),
+    }
+
+
 def pr_health_metrics(prs: dict, months: list[str], now: datetime | None = None) -> dict:
     """Pull request health per month for the whole project.
 
@@ -263,6 +290,7 @@ def pr_health_metrics(prs: dict, months: list[str], now: datetime | None = None)
         median_merge[month] = _round(median(hours)) if hours else None
 
     return {
+        **_merge_rankings(prs, months),
         "open_at_end": open_at_end,
         "median_open_age_days": median_age,
         "stale_share": stale_share,

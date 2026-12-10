@@ -269,6 +269,20 @@ def test_median_hours_to_merge_counts_merges_in_that_month():
     assert out["median_hours_to_merge"]["2026-10"] == 24.0
 
 
+def test_merge_rankings_exclude_drafts_and_out_of_window_prs():
+    prs = {"r": {
+        "1": {"c": "2026-10-01T00:00:00Z", "m": "2026-10-01T10:00:00Z"},
+        "2": {"c": "2026-10-01T00:00:00Z", "m": "2026-10-03T00:00:00Z"},
+        "3": {"c": "2026-10-01T00:00:00Z", "m": "2026-10-02T00:00:00Z"},
+        "4": {"c": "2026-10-01T00:00:00Z", "m": "2026-10-01T01:00:00Z", "d": 1},
+        "5": {"c": "2026-09-01T00:00:00Z", "m": "2026-09-01T01:00:00Z"},
+        "6": {"c": "2026-10-01T00:00:00Z"},
+    }}
+    out = C.pr_health_metrics(prs, ["2026-10"], NOW)
+    assert [p["number"] for p in out["fastest_merged"]] == ["1", "3", "2"]
+    assert [p["number"] for p in out["slowest_merged"]] == ["2", "3", "1"]
+
+
 def test_month_with_no_prs_gives_none_not_zero():
     out = C.pr_health_metrics({"r": {}}, ["2026-10"], NOW)
     assert out["open_at_end"]["2026-10"] == 0

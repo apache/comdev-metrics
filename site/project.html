@@ -207,6 +207,13 @@
             </tr></thead>
             <tbody></tbody>
         </table>
+        <div id="pr-rankings" style="display:none;margin-top:1rem">
+            <h3 style="font-size:0.95rem;color:#666;margin-bottom:0.4rem">Fastest and slowest merges (last 12 months)</h3>
+            <div style="display:flex;gap:2rem;flex-wrap:wrap">
+                <div><strong>Fastest</strong><ol id="fastest-prs"></ol></div>
+                <div><strong>Slowest</strong><ol id="slowest-prs"></ol></div>
+            </div>
+        </div>
         <p style="font-size:0.8rem;color:#666;margin-top:0.8rem">
             These are counts, not a score. The current month is partial and shown lighter.
             <a href="about.html#community-measures">How each measure is defined</a>.
@@ -374,6 +381,7 @@
             if (gitResp.ok) {
                 const git = await gitResp.json();
                 const activeRepos = git.active_repos || [];
+                renderPrRankings(git.community?.pull_requests, git.org);
 
                 if (activeRepos.length > 0) {
                     const gitSection = document.getElementById('git-section');
@@ -595,6 +603,26 @@
         if (parts.length === 0) { el.style.display = 'none'; return; }
         el.textContent = parts.join(' ');
         el.style.display = 'block';
+    }
+
+    function renderPrRankings(pr, org = 'apache') {
+        const block = document.getElementById('pr-rankings');
+        let count = 0;
+        for (const [id, records] of [['fastest-prs', pr?.fastest_merged || []], ['slowest-prs', pr?.slowest_merged || []]]) {
+            const list = document.getElementById(id);
+            list.innerHTML = '';
+            for (const record of records) {
+                const item = document.createElement('li');
+                const link = document.createElement('a');
+                link.href = `https://github.com/${encodeURIComponent(org)}/${encodeURIComponent(record.repo)}/pull/${encodeURIComponent(record.number)}`;
+                link.textContent = `${record.repo} #${record.number}`;
+                item.appendChild(link);
+                item.appendChild(document.createTextNode(` — ${fmtDuration(record.hours_to_merge)}`));
+                list.appendChild(item);
+                count += 1;
+            }
+        }
+        block.style.display = count ? 'block' : 'none';
     }
 
     function communitySingleRow(label, help, text) {
