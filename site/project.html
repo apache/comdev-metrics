@@ -653,7 +653,7 @@
         }
         if (pr?.review_coverage?.checked) {
             tbody.appendChild(communityRow('Median time to first review',
-                'Time from opening to the first submitted review by another person. Sampled PRs only.',
+                'Time from opening to the first submitted review by another person. Comment-only reviews count, bot reviews do not. Sampled PRs only.',
                 months, pr.median_hours_to_first_review, fmtDuration, partial));
         }
         if (lastStableRelease) {

@@ -366,8 +366,17 @@ def _fetch_first_review(
     number: int,
     author: str | None,
     token: str | None = None,
-) -> tuple[str | None, bool]:
-    """Return the first submitted review by someone other than the PR author."""
+    bots: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset()),
+) -> tuple[str | None, bool] | None:
+    """Find the first submitted review by a person other than the PR author.
+
+    Approvals, change requests and comment-only reviews all count. Reviews by
+    bot accounts do not.
+
+    Returns (submitted_at, complete), or None if the request failed.
+    ``complete`` is False when no review was found but more may exist past the
+    first page.
+    """
     url = f"{GITHUB_API}/repos/{org}/{repo}/pulls/{number}/reviews"
     _check_rate_limit()
     try:
@@ -376,15 +385,15 @@ def _fetch_first_review(
         _update_rate_limit(resp)
         reviews = resp.json()
     except (httpx.HTTPError, ValueError):
-        return None, False
-    submitted = [
-        review.get("submitted_at")
-        for review in reviews
-        if review.get("submitted_at")
-        and review.get("state") != "PENDING"
-        and (review.get("user") or {}).get("login")
-        and (review.get("user") or {}).get("login") != author
-    ]
+        return None
+    extra_bots, allow_bots = bots
+    submitted = []
+    for review in reviews:
+        login = (review.get("user") or {}).get("login")
+        if (review.get("submitted_at") and review.get("state") != "PENDING"
+                and login and login != author
+                and not is_bot(login, extra=extra_bots, allow=allow_bots)):
+            submitted.append(review["submitted_at"])
     return (min(submitted), True) if submitted else (None, len(reviews) < 100)
 
 
@@ -411,7 +420,8 @@ def _aggregate_github_monthly(
     If ``pr_store`` is given, it is filled with one record per pull request:
     {repo_name: {number: {"c": created, "m": merged, "x": closed, "d": 1, "b": 1}}}.
     "b" marks a pull request opened by a bot. "r" is its first review timestamp,
-    and "v" marks review history that was checked.
+    "v" marks review history that was checked, and "u" is the PR's updated time
+    at the last review lookup: until that changes, it is not looked up again.
     Pull request counts are worked out from these records when the result is
     built, so they stay right when a PR changes state in a later month.
 
@@ -483,15 +493,22 @@ def _aggregate_github_monthly(
                 else:
                     prior = known.get(str(pr["number"]), {})
                     first_review = prior.get("r")
-                    checked = bool(first_review or (prior.get("v") and prior.get("x") == rec.get("x")
-                                                    and "x" in rec))
-                    if not checked and review_calls < max_review_prs:
+                    checked = bool(first_review or prior.get("v"))
+                    looked_up = prior.get("u")
+                    updated = pr.get("updated_at")
+                    unchanged = bool(updated) and looked_up == updated
+                    if not first_review and not unchanged and review_calls < max_review_prs:
                         review_calls += 1
-                        first_review, checked = _fetch_first_review(
-                            org, repo, pr["number"], pr.get("author"), token
+                        result = _fetch_first_review(
+                            org, repo, pr["number"], pr.get("author"), token, bots
                         )
+                        if result is not None:
+                            first_review, checked = result
+                            looked_up = updated
                     if first_review:
                         rec["r"] = first_review
+                    elif looked_up:
+                        rec["u"] = looked_up
                     if checked:
                         rec["v"] = 1
                 if is_bot(pr.get("author"), None, None, extra_bots, allow_bots):
