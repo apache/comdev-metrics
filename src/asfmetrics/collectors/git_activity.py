@@ -497,6 +497,9 @@ def collect_github_activity(
     Output format: list of repos each with their own monthly time-series
     (mirrors mailing list structure for the frontend).
     """
+    if not repos:
+        return _build_result_from_cache(project, "github", {}, org=org, repos=repos)
+
     cache = CACHE.load_cache(project, config, _COLLECTOR_NAME)
     usable = _cache_usable(cache) and "repos_data" in cache
 
@@ -537,6 +540,7 @@ def collect_github_activity(
                 prev_truncated.pop(repo_name, None)
         prev_truncated.update(fresh_truncated)
         cache["_truncated"] = prev_truncated
+        cache["_errors"] = errors
         if errors:
             # Keep the old date so the next run retries from the same point.
             print(f"\n    warning: {project}: {len(errors)} GitHub request(s) failed, "
@@ -562,6 +566,7 @@ def collect_github_activity(
         if cache and "repos_data" in cache:
             # Keep the old cache. It is complete for what it holds; a partial
             # rebuild would replace good data with less.
+            cache["_errors"] = errors
             return _build_result_from_cache(project, "github", cache, org=org, repos=repos)
     # An empty _fetched_at makes the next run re-fetch the full window.
     fetched_at = "" if errors else datetime.now(UTC).strftime("%Y-%m-%d")
@@ -576,6 +581,7 @@ def collect_github_activity(
         "repos_data": repos_data,
         "prs": pr_store,
         "_truncated": truncated,
+        "_errors": errors,
     }
     CACHE.save_cache(project, cache_data, config, _COLLECTOR_NAME, indent=None)
     return _build_result_from_cache(project, "github", cache_data, org=org, repos=repos)
@@ -610,7 +616,7 @@ def _parse_svn_log_xml(xml_text: str) -> list[dict]:
     return entries
 
 
-def _aggregate_svn_monthly(svn_url: str, since: datetime, project: str) -> dict:
+def _aggregate_svn_monthly(svn_url: str, since: datetime, project: str) -> dict | None:
     """Fetch SVN log and return per-repo monthly data.
 
     Returns dict of {repo_name: {month_str: {commits, committers, committer_list,
@@ -630,10 +636,10 @@ def _aggregate_svn_monthly(svn_url: str, since: datetime, project: str) -> dict:
         )
         if result.returncode != 0:
             print(f"    warning: svn log failed for {project} {svn_url}: {result.stderr[:200]}")
-            return {}
+            return None
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
         print(f"    warning: svn log failed for {project} {svn_url}: {e}")
-        return {}
+        return None
 
     entries = _parse_svn_log_xml(result.stdout)
 
@@ -679,6 +685,10 @@ def collect_svn_activity(
         fetched_at = cache.get("_fetched_at", "")
         since = _refresh_since(fetched_at) if fetched_at else CACHE.twelve_months_ago()
         fresh = _aggregate_svn_monthly(svn_url, since, project)
+        if fresh is None:
+            cache["_svn_failed"] = True
+            return _build_result_from_cache(project, "svn", cache, svn_url=svn_url)
+        cache.pop("_svn_failed", None)
 
         cached_repos = cache.get("repos_data", {})
         for repo_name, fresh_months in fresh.items():
@@ -695,10 +705,9 @@ def collect_svn_activity(
     # No cache, or one from an older layout: full fetch
     since = CACHE.twelve_months_ago()
     repos_data = _aggregate_svn_monthly(svn_url, since, project)
-    if not repos_data and cache and "repos_data" in cache:
-        # The fetch came back empty (a failed `svn log` looks the same).
-        # Keep the old cache rather than replace it with nothing.
-        return _build_result_from_cache(project, "svn", cache, svn_url=svn_url)
+    if repos_data is None:
+        fallback = {**(cache or {}), "_svn_failed": True}
+        return _build_result_from_cache(project, "svn", fallback, svn_url=svn_url)
 
     cache_data = {
         "_schema": SCHEMA_VERSION,
@@ -836,7 +845,7 @@ def _build_result_from_cache(
 
     if vcs == "github":
         result["org"] = org or cache.get("_org", "apache")
-        result["repos"] = repos or cache.get("_repos", [])
+        result["repos"] = cache.get("_repos", []) if repos is None else repos
         result["totals"]["prs_opened"] = total_prs_opened
         result["totals"]["prs_merged"] = total_prs_merged
         result["totals"]["bot_commits"] = total_bot_commits
@@ -845,13 +854,30 @@ def _build_result_from_cache(
         }
         truncated = {
             r: kinds for r, kinds in cache.get("_truncated", {}).items()
-            if r in repos_data
+            if r in result["repos"]
         }
         result["truncated"] = bool(truncated)
         if truncated:
             result["truncated_repos"] = truncated
     elif vcs == "svn":
         result["svn_url"] = svn_url or cache.get("_svn_url", "")
+
+    if vcs == "github":
+        no_repos = not result["repos"]
+        degraded = bool(cache.get("_errors") or result.get("truncated"))
+        result["source_status"] = {
+            "status": "n/a" if no_repos else "degraded" if degraded else "ok",
+            "detail": "no repositories configured" if no_repos else
+                      "request errors" if cache.get("_errors") else
+                      "pagination cap reached" if result.get("truncated") else
+                      "all configured repositories collected",
+        }
+    else:
+        failed = cache.get("_svn_failed", False)
+        result["source_status"] = {
+            "status": "degraded" if failed else "ok",
+            "detail": "Subversion log request failed" if failed else "Subversion log collected",
+        }
 
     # Contributor and pull request health numbers. Only repos that appear in
     # the result count, so they match the commit totals above.
@@ -951,7 +977,7 @@ def collect_git_activity(project: str, config: dict, progress: str = "") -> dict
                     ]
 
             # Fallback: just the project name
-            if not repos:
+            if repos is None:
                 repos = [project]
 
         return collect_github_activity(project, repos, org, token, config, progress=progress)

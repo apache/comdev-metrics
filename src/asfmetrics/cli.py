@@ -208,6 +208,11 @@ def main():
             month_calls = get_call_counter()
             if stats:
                 active_count = len(stats["active_lists"])
+                if not active_count:
+                    write_json(project, stats, config)
+                    skipped += 1
+                    status_done(f"[{i}/{total}] {project}: no active lists [{p_dt:.1f}s]")
+                    continue
                 total_msgs = sum(lst["messages"] for lst in stats["active_lists"])
                 write_json(project, stats, config)
                 collected += 1
@@ -289,6 +294,8 @@ def main():
                     (status_done if args.timestamp else status)(msg)
                     collected += 1
                 else:
+                    if git_stats:
+                        write_json(f"{project}_git", git_stats, config)
                     skipped += 1
                     p_dt = time.time() - p_t0
                     msg = f"[{i}/{total}] {project}: no git activity [{p_dt:.1f}s]"

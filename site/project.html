@@ -96,6 +96,9 @@
         .period-toggle button { border:1px solid #ccc;background:white;border-radius:4px;padding:0.3rem 0.7rem;cursor:pointer; }
         .period-toggle button[aria-pressed="true"] { background:#d45500;color:white;border-color:#d45500; }
         #loading { color: #999; font-style: italic; padding: 2rem; text-align: center; }
+        .source-status { display:inline-block;margin:0.15rem 0.35rem 0.15rem 0;padding:0.2rem 0.55rem;border-radius:1rem;font-size:0.78rem;background:#e8f5e9;color:#256029; }
+        .source-status.degraded { background:#fff3cd;color:#805b00; }
+        .source-status.na { background:#eee;color:#666; }
         #error { color: #dc3545; display: none; padding: 2rem; text-align: center; }
             #metrics { padding-top: 1rem; }
         :where(#metrics) h1 { font-family: Capriola, Helvetica, sans-serif; }
@@ -113,6 +116,10 @@
     <div id="loading">Loading project data...</div>
     <div id="error"></div>
     <div id="app" style="display:none">
+    <div class="section">
+        <h2>Data Sources</h2>
+        <div id="source-status" aria-label="Data source status"></div>
+    </div>
 
     <div class="stats-bar">
         <div class="stat-card">
@@ -269,9 +276,9 @@
         try {
             // Load mailing list data
             const [mlResp, committeesResp, releasesResp] = await Promise.all([
-                fetch(`data/${id}.json`),
-                fetch('data/_cache/committees.json'),
-                fetch('data/_cache/releases.json'),
+                loadData(`data/${encodeURIComponent(id)}.json`),
+                loadData('data/_cache/committees.json'),
+                loadData('data/_cache/releases.json'),
             ]);
 
             document.getElementById('loading').style.display = 'none';
@@ -279,8 +286,8 @@
 
             // --- Mailing lists ---
             let totalMessages = 0;
+            const ml = mlResp.ok ? await mlResp.json() : null;
             if (mlResp.ok) {
-                const ml = await mlResp.json();
                 const listsTbody = document.querySelector('#lists-table tbody');
 
                 ml.active_lists.forEach(list => {
@@ -384,9 +391,12 @@
             }
 
             // --- Git/VCS activity ---
-            const gitResp = await fetch(`data/${id}_git.json`);
+            const gitResp = await loadData(`data/${encodeURIComponent(id)}_git.json`);
+            const git = gitResp.ok ? await gitResp.json() : null;
+            renderSourceStatus(ml, git);
+            addSourceStatus('Committee roster', committeesResp.ok ? 'ok' : 'degraded');
+            addSourceStatus('Releases', releasesResp.ok ? 'ok' : 'degraded');
             if (gitResp.ok) {
-                const git = await gitResp.json();
                 const activeRepos = git.active_repos || [];
                 renderPrRankings(git.community?.pull_requests, git.org);
 
@@ -481,7 +491,8 @@
 
             // --- Community growth (new committers + PMC members) ---
             try {
-                const ncResp = await fetch('data/_cache/new_committers.json');
+                const ncResp = await loadData('data/_cache/new_committers.json');
+                addSourceStatus('New committers', ncResp.ok ? 'ok' : 'degraded');
                 if (ncResp.ok) {
                     const nc = await ncResp.json();
                     const projectCommitters = nc.by_project[id] || [];
@@ -524,6 +535,37 @@
         document.getElementById('monthly-toggle').setAttribute('aria-pressed', String(period === 'monthly'));
         document.getElementById('quarterly-toggle').setAttribute('aria-pressed', String(period === 'quarterly'));
         renderCommunity(communityData, communityVcs);
+    }
+
+    async function loadData(url) {
+        try {
+            const response = await fetch(url);
+            if (!response.ok) return {ok: false};
+            const data = await response.json();
+            return {ok: true, json: async () => data};
+        } catch (_) {
+            return {ok: false};
+        }
+    }
+
+    function addSourceStatus(name, state, detail = '') {
+        const item = document.createElement('span');
+        item.className = `source-status ${state === 'degraded' ? 'degraded' : state === 'n/a' ? 'na' : ''}`;
+        item.textContent = `${name}: ${state}${detail ? ` (${detail})` : ''}`;
+        document.getElementById('source-status').appendChild(item);
+    }
+
+    function renderSourceStatus(ml, git) {
+        const host = document.getElementById('source-status');
+        host.replaceChildren();
+        const mailStatus = ml?.source_status;
+        addSourceStatus('Mailing lists', mailStatus?.status || 'degraded', mailStatus?.detail || 'collection status unavailable');
+        if (git?.vcs === 'svn') {
+            addSourceStatus('GitHub', 'n/a', 'Subversion project');
+        }
+        const gitStatus = git?.source_status;
+        addSourceStatus(git?.vcs === 'svn' ? 'Subversion' : 'GitHub',
+            gitStatus?.status || 'degraded', gitStatus?.detail || 'collection status unavailable');
     }
 
     // Newest release whose name does not look like a pre-release.

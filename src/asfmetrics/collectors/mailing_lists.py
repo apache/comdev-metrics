@@ -226,6 +226,7 @@ def _participants_by_month_hybrid(
     emails: list,
     base_url: str = PONYMAIL_API,
     only_months: set[str] | None = None,
+    failures: set[str] | None = None,
 ) -> dict[str, int]:
     """Compute distinct participants per month using the hybrid strategy.
 
@@ -264,14 +265,16 @@ def _participants_by_month_hybrid(
     # _MAX_CONCURRENCY to stay polite to the shared Pony Mail API. Each
     # call falls back to the client-side count if it fails.
     if api_months:
-        def _one(mk: str) -> tuple[str, int]:
+        def _one(mk: str) -> tuple[str, int, bool]:
             np = _fetch_month_numparts(list_name, domain, mk, base_url)
-            return mk, (np if np is not None else client_counts.get(mk, 0))
+            return mk, (np if np is not None else client_counts.get(mk, 0)), np is not None
 
         workers = min(_MAX_CONCURRENCY, len(api_months))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for mk, count in pool.map(_one, api_months):
+            for mk, count, ok in pool.map(_one, api_months):
                 result[mk] = count
+                if not ok and failures is not None:
+                    failures.add(mk)
 
     return result
 
@@ -375,6 +378,7 @@ def _backfill_missing_participants(
     participants: dict[str, int],
     base_url: str = PONYMAIL_API,
     skip: set[str] | None = None,
+    failures: set[str] | None = None,
 ) -> int:
     """Fill in participant counts for window months that have mail but no count.
 
@@ -401,6 +405,8 @@ def _backfill_missing_participants(
         if np:
             participants[month_key] = np
             repaired += 1
+        elif failures is not None:
+            failures.add(month_key)
     return repaired
 
 
@@ -426,6 +432,11 @@ def _fetch_current_month_stats_checked(
 ) -> tuple[dict | None, bool]:
     """Like _fetch_current_month_stats, but also reports whether the request worked."""
     return _request_list_stats(list_name, domain, base_url, timespan="2M", quick=False)
+
+
+def _archive_capped(stats: dict) -> bool:
+    """The summary can count more messages than the archive response includes."""
+    return stats.get("hits", 0) > len(stats.get("emails") or [])
 
 
 def _replies_in_window(stats: dict, first_month: str) -> dict:
@@ -461,7 +472,7 @@ def _merge_replies(list_data: dict, stats: dict) -> None:
 def collect_mailing_list_stats(
     project: str, config: dict,
     mail_domain_map: dict[str, str] | None = None,
-) -> dict | None:
+) -> dict:
     """Collect mailing list statistics for a single project, with caching.
 
     Caching behavior:
@@ -513,8 +524,8 @@ def collect_mailing_list_stats(
     if cache and cache.get("lists"):
         # Cache exists but stale (from a previous month).
         # Past months are immutable — only refresh the current month.
-        updated = False
         any_failed = False
+        incomplete_archive = False
         for list_id, list_data in cache.get("lists", {}).items():
             list_name = list_data.get("list_name", list_id.split("@")[0])
             stats, ok = _fetch_current_month_stats_checked(list_name, domain, base_url)
@@ -536,10 +547,12 @@ def collect_mailing_list_stats(
                 # window returned, so a high-volume current month still gets
                 # an authoritative per-month numparts call.
                 refreshed = set(months.keys())
+                failed_months: set[str] = set()
                 fresh_parts = _participants_by_month_hybrid(
                     list_name, domain, cached_months,
                     stats.get("emails", []), base_url,
                     only_months=refreshed,
+                    failures=failed_months,
                 )
                 cached_parts = list_data.get("participants_by_month", {})
                 for month_key, pcount in fresh_parts.items():
@@ -547,10 +560,12 @@ def collect_mailing_list_stats(
                 # Repair older window months that have mail but a zero or
                 # missing participant count (e.g. caches built under the
                 # quick=True bug).
+                backfill_failures: set[str] = set()
                 _backfill_missing_participants(
                     list_name, domain, cached_months, cached_parts,
-                    base_url, skip=refreshed,
+                    base_url, skip=refreshed, failures=backfill_failures,
                 )
+                incomplete_archive |= bool(failed_months or backfill_failures) or _archive_capped(stats)
                 list_data["participants_by_month"] = cached_parts
                 _merge_replies(list_data, stats)
                 # Update totals from the full month range
@@ -560,18 +575,12 @@ def collect_mailing_list_stats(
                 )
                 list_data["participants"] = stats.get("numparts", list_data.get("participants", 0))
                 list_data["threads"] = stats.get("no_threads", list_data.get("threads", 0))
-                updated = True
 
-        if updated:
-            # A failed list request leaves the date alone, so the next run
-            # (even the same day) tries that project again.
-            if not any_failed:
-                cache["_fetched_at"] = datetime.now(UTC).strftime("%Y-%m-%d")
-            CACHE.save_cache(project, cache, config, _COLLECTOR_NAME)
-        elif not any_failed:
-            # Every list answered with no new mail: still a good fetch.
+        # Leave the date alone on request failure so the next run retries.
+        if not any_failed:
             cache["_fetched_at"] = datetime.now(UTC).strftime("%Y-%m-%d")
-            CACHE.save_cache(project, cache, config, _COLLECTOR_NAME)
+        cache["_degraded"] = any_failed or incomplete_archive
+        CACHE.save_cache(project, cache, config, _COLLECTOR_NAME)
 
         return _build_result_from_cache(project, domain, timespan, cache)
 
@@ -581,6 +590,7 @@ def collect_mailing_list_stats(
     project_lists = list(all_domain_lists.get(domain, {}).keys())
     if old_cache and not project_lists:
         # Discovery failed or found nothing: do not rebuild blind.
+        old_cache["_degraded"] = True
         return _build_result_from_cache(project, domain, timespan, old_cache)
 
     # If we can't discover, fall back to conventional names
@@ -590,6 +600,7 @@ def collect_mailing_list_stats(
     active_lists = []
     cache_lists = {}
     rebuild_failed = False
+    incomplete_archive = False
 
     for list_name in project_lists:
         # Fetch one month wider than the reporting window so the emails[]
@@ -613,10 +624,13 @@ def collect_mailing_list_stats(
             window_months = {
                 k: v for k, v in active_months.items() if k >= cutoff
             }
+            failed_months: set[str] = set()
             pbm = _participants_by_month_hybrid(
                 list_name, domain, window_months,
                 stats.get("emails", []), base_url,
+                failures=failed_months,
             )
+            incomplete_archive |= bool(failed_months) or _archive_capped(stats)
 
             list_entry = {
                 "list_name": list_name,
@@ -634,10 +648,11 @@ def collect_mailing_list_stats(
     if old_cache and (rebuild_failed or not active_lists):
         # A request failed during the rebuild. The old cache is complete for
         # what it holds; a partial rebuild would replace it with less.
+        old_cache["_degraded"] = True
         return _build_result_from_cache(project, domain, timespan, old_cache)
 
     if not active_lists:
-        return None
+        return _build_result_from_cache(project, domain, timespan, {"_degraded": rebuild_failed})
 
     # Save cache
     cache_data = {
@@ -646,6 +661,7 @@ def collect_mailing_list_stats(
         "_project": project,
         "_domain": domain,
         "lists": cache_lists,
+        "_degraded": rebuild_failed or incomplete_archive,
     }
     CACHE.save_cache(project, cache_data, config, _COLLECTOR_NAME)
 
@@ -654,6 +670,10 @@ def collect_mailing_list_stats(
         "domain": domain,
         "timespan": timespan,
         "active_lists": active_lists,
+        "source_status": {
+            "status": "degraded" if rebuild_failed or incomplete_archive else "ok",
+            "detail": "archive data incomplete or requests failed" if rebuild_failed or incomplete_archive else "all discovered lists collected",
+        },
     }
 
 
@@ -663,7 +683,7 @@ def _build_result_from_cache(
     domain: str,
     timespan: str,
     cache: dict,
-) -> dict | None:
+) -> dict:
     """Reconstruct the API result format from cached data.
 
     Filters to the 12-month window for the output.
@@ -708,14 +728,17 @@ def _build_result_from_cache(
             },
         })
 
-    if not active_lists:
-        return None
-
+    degraded = cache.get("_degraded", False)
     return {
         "project": project,
         "domain": domain,
         "timespan": timespan,
         "active_lists": active_lists,
+        "source_status": {
+            "status": "degraded" if degraded else "ok" if active_lists else "n/a",
+            "detail": "archive data incomplete or requests failed" if degraded else
+                      "served from cache" if active_lists else "no active lists",
+        },
     }
 
 
