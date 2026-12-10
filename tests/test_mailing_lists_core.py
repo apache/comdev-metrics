@@ -3,6 +3,8 @@
 No network: httpx.post is replaced with a fake.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event, Lock
 from datetime import UTC, datetime
 
 import httpx
@@ -284,3 +286,47 @@ def test_current_month_fetch_uses_two_month_full_window(monkeypatch):
     ML._fetch_current_month_stats("dev", "x")
     assert calls[0][1]["d"] == "lte=2M"
     assert "quick" not in calls[0][1]
+
+
+def test_pony_mail_request_limit_is_shared_across_collectors(monkeypatch):
+    lock = Lock()
+    entered = Event()
+    release = Event()
+    workers = 8
+    ready = Barrier(workers + 1)
+    active = 0
+    max_active = 0
+
+    def post(url, **kwargs):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+            if active == ML._MAX_CONCURRENCY:
+                entered.set()
+        try:
+            assert release.wait(5)
+            return FakeResponse({})
+        finally:
+            with lock:
+                active -= 1
+
+    def collect(index):
+        ready.wait(5)
+        if index % 2:
+            ML.discover_lists()
+        else:
+            ML.collect_list_stats("dev", "example.apache.org")
+
+    monkeypatch.setattr(ML.httpx, "post", post)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(collect, i) for i in range(workers)]
+        try:
+            ready.wait(5)
+            assert entered.wait(5)
+        finally:
+            release.set()
+        for future in futures:
+            future.result()
+
+    assert max_active == ML._MAX_CONCURRENCY

@@ -47,6 +47,7 @@ SCHEMA_VERSION = 2
 # and avoid rate-limiting/blacklisting. Do not raise without checking ASF
 # infra tolerance.
 _MAX_CONCURRENCY = 4
+_PONYMAIL_REQUESTS = threading.BoundedSemaphore(_MAX_CONCURRENCY)
 
 
 def _widen_timespan_one_month(timespan: str) -> str:
@@ -176,6 +177,12 @@ _MONTH_CALLS = 0
 _MONTH_CALLS_LOCK = threading.Lock()
 
 
+def _pony_post(url: str, payload: dict):
+    """Make a Pony Mail request while respecting the process-wide limit."""
+    with _PONYMAIL_REQUESTS:
+        return httpx.post(url, json=payload, timeout=30)
+
+
 def reset_call_counter() -> None:
     """Reset the per-month API call counter (call once at run start)."""
     global _MONTH_CALLS
@@ -185,7 +192,8 @@ def reset_call_counter() -> None:
 
 def get_call_counter() -> int:
     """Return the number of per-month numparts calls made so far."""
-    return _MONTH_CALLS
+    with _MONTH_CALLS_LOCK:
+        return _MONTH_CALLS
 
 
 def _fetch_month_numparts(
@@ -211,7 +219,7 @@ def _fetch_month_numparts(
     try:
         with _MONTH_CALLS_LOCK:
             _MONTH_CALLS += 1
-        resp = httpx.post(url, json=payload, timeout=30)
+        resp = _pony_post(url, payload)
         resp.raise_for_status()
         data = resp.json()
     except (httpx.HTTPError, ValueError):
@@ -298,7 +306,7 @@ def discover_lists(base_url: str = PONYMAIL_API) -> dict:
     """
     url = f"{base_url}preferences.json"
     try:
-        resp = httpx.post(url, json={}, timeout=30)
+        resp = _pony_post(url, {})
         resp.raise_for_status()
         data = resp.json()
     except (httpx.HTTPError, ValueError) as e:
@@ -358,7 +366,7 @@ def _request_list_stats(
         payload["quick"] = True
 
     try:
-        resp = httpx.post(url, json=payload, timeout=30)
+        resp = _pony_post(url, payload)
         resp.raise_for_status()
         data = resp.json()
     except (httpx.HTTPError, ValueError):
