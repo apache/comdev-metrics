@@ -220,7 +220,12 @@ def test_svn_failed_rebuild_keeps_old_cache(monkeypatch, config):
         "repos_data": {"trunk": {THIS_MONTH: {"commits": 6, "committers": 1,
                                               "committer_list": ["a"]}}},
     }, config, "git")
-    monkeypatch.setattr(GA, "_aggregate_svn_monthly", lambda *a, **k: {})
+    monkeypatch.setattr(GA, "_aggregate_svn_monthly", lambda *a, **k: None)
     result = GA.collect_svn_activity("proj", "http://x", config)
     assert result["totals"]["commits"] == 6
     assert "_schema" not in CACHE.load_cache("proj", config, "git")
+
+
+def test_no_github_repositories_are_not_applicable(config):
+    result = GA.collect_github_activity("proj", [], "apache", None, config)
+    assert result["source_status"]["status"] == "n/a"
