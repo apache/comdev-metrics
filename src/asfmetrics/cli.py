@@ -273,10 +273,16 @@ def main():
             try:
                 progress_str = f"[{i}/{total}] "
                 git_stats = collect_git_activity(project, config, progress=progress_str)
-                if git_stats and git_stats.get("totals", {}).get("commits", 0) > 0:
+                totals = git_stats.get("totals", {}) if git_stats else {}
+                has_activity = (
+                    totals.get("commits", 0) > 0
+                    or totals.get("prs_opened", 0) > 0
+                    or totals.get("prs_merged", 0) > 0
+                )
+                if git_stats and has_activity:
                     write_json(f"{project}_git", git_stats, config)
-                    commits = git_stats["totals"]["commits"]
-                    committers = git_stats["totals"]["committers"]
+                    commits = totals["commits"]
+                    committers = totals["committers"]
                     p_dt = time.time() - p_t0
                     msg = f"[{i}/{total}] {project}: {commits} commits, {committers} committers [{p_dt:.1f}s]"
                     # With --timestamp, keep each line so per-project times stay visible

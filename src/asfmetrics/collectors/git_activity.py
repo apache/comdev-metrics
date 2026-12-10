@@ -778,7 +778,9 @@ def _build_result_from_cache(
         # them apart from people's commits so the bot share can be shown.
         repo_bot_commits = sum(d.get("bot_commits", 0) for d in filtered.values())
         repo_commits = sum(d.get("commits", 0) for d in filtered.values()) + repo_bot_commits
-        if repo_commits == 0:
+        repo_prs_opened = sum(d.get("prs_opened", 0) for d in filtered.values())
+        repo_prs_merged = sum(d.get("prs_merged", 0) for d in filtered.values())
+        if repo_commits == 0 and repo_prs_opened == 0 and repo_prs_merged == 0:
             continue
         total_bot_commits += repo_bot_commits
 
@@ -788,8 +790,8 @@ def _build_result_from_cache(
             all_committers.update(d.get("committer_list", []))
 
         total_commits += repo_commits
-        total_prs_opened += sum(d.get("prs_opened", 0) for d in filtered.values())
-        total_prs_merged += sum(d.get("prs_merged", 0) for d in filtered.values())
+        total_prs_opened += repo_prs_opened
+        total_prs_merged += repo_prs_merged
 
         # Build output monthly (strip committer_list and author_commits)
         output_monthly = {}
