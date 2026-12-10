@@ -52,7 +52,7 @@
 
     <div class="breadcrumb"><a href="index.html">← Dashboard</a></div>
     <h1>About the Data</h1>
-        <p id="generated-date" class="generated-date"></p>
+    <p id="generated-date" class="generated-date"></p>
 
     <div class="section">
         <h2>Data Sources</h2>
@@ -309,16 +309,15 @@
    Apache&reg; and the Apache logo are trademarks of The Apache Software Foundation.
 </div>
 <script>
-        fetch('data/projects.json')
-            .then(response => response.json())
-            .then(data => {
-                if (data.generated) {
-                    document.getElementById('generated-date').textContent =
-                        'Last updated: ' + new Date(data.generated).toLocaleDateString(
-                            undefined, { year: 'numeric', month: 'long', day: 'numeric' });
-                }
-            })
-            .catch(() => {});
-    </script>
+    fetch('data/_cache/committees.json')
+        .then(response => {
+            const lastMod = response.headers.get('Last-Modified');
+            if (lastMod) {
+                document.getElementById('generated-date').textContent =
+                    `Data generated: ${new Date(lastMod).toLocaleDateString('en-US', {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'})}`;
+            }
+        })
+        .catch(() => {});
+</script>
 </body>
 </html>
