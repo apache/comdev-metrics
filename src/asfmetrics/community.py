@@ -300,6 +300,91 @@ def pr_health_metrics(prs: dict, months: list[str], now: datetime | None = None)
     }
 
 
+def _quarter_key(month: str) -> str:
+    """Return a calendar-quarter label such as ``2026-Q4``."""
+    year, mon = int(month[:4]), int(month[5:7])
+    return f"{year}-Q{((mon - 1) // 3) + 1}"
+
+
+def _quarter_groups(months: list[str]) -> dict[str, list[str]]:
+    groups: dict[str, list[str]] = {}
+    for month in months:
+        groups.setdefault(_quarter_key(month), []).append(month)
+    return groups
+
+
+def quarterly_metrics(
+    repos_data: dict, prs: dict | None, months: list[str], now: datetime, monthly_metrics: dict,
+) -> dict:
+    """Build quarter-level values from raw records rather than summing monthly uniques."""
+    groups = _quarter_groups(months)
+    merge_hours: dict[str, list[float]] = {}
+    for records in (prs or {}).values():
+        for record in records.values():
+            if record.get("d"):
+                continue
+            created = parse_time(record.get("c"))
+            merged = parse_time(record.get("m"))
+            if created and merged and merged.strftime("%Y-%m") in months:
+                quarter = _quarter_key(merged.strftime("%Y-%m"))
+                merge_hours.setdefault(quarter, []).append((merged - created).total_seconds() / 3600)
+    contributors = {"active": {}, "new": {}, "concentration": {}}
+    pull_requests = {
+        "open_at_end": {}, "median_open_age_days": {}, "stale_share": {},
+        "median_hours_to_merge": {},
+    }
+
+    full_contrib = monthly_metrics["contributors"]
+    history_start = full_contrib.get("history_start")
+    for quarter, qmonths in groups.items():
+        # Re-run contributor aggregation over the whole quarter so one person
+        # active in several months is counted once and concentration uses all commits.
+        names, counts, complete_counts = set(), {}, True
+        for monthly in repos_data.values():
+            for month in qmonths:
+                data = monthly.get(month, {})
+                names.update(_authors(data))
+                author_counts = _author_counts(data)
+                if author_counts is None and data.get("commits", 0):
+                    complete_counts = False
+                for author, count in (author_counts or {}).items():
+                    counts[author] = counts.get(author, 0) + count
+        contributors["active"][quarter] = len(names)
+        contributors["concentration"][quarter] = (
+            _round(concentration(counts), 3) if complete_counts else None
+        )
+        new_values = [full_contrib["new"].get(m) for m in qmonths]
+        contributors["new"][quarter] = (
+            None if any(v is None for v in new_values) else sum(new_values)
+        )
+
+        if prs is not None:
+            ph = monthly_metrics["pull_requests"]
+            last = qmonths[-1]
+            pull_requests["open_at_end"][quarter] = ph["open_at_end"].get(last)
+            pull_requests["median_open_age_days"][quarter] = ph["median_open_age_days"].get(last)
+            pull_requests["stale_share"][quarter] = ph["stale_share"].get(last)
+            merge_samples = merge_hours.get(quarter, [])
+            pull_requests["median_hours_to_merge"][quarter] = (
+                _round(median(merge_samples)) if merge_samples else None
+            )
+
+    result = {
+        "periods": list(groups),
+        "partial_period": _quarter_key(now.strftime("%Y-%m")),
+        "incomplete_periods": [
+            q for q, ms in groups.items()
+            if len(ms) < 3 or not ms[0].endswith(("01", "04", "07", "10"))
+        ],
+        "contributors": contributors,
+        "history_start": history_start,
+    }
+    if prs is not None:
+        pull_requests["stale_days"] = STALE_DAYS
+        result["pull_requests"] = pull_requests
+    return result
+
+
 def compute_community(
     repos_data: dict,
     prs: dict | None,
@@ -316,4 +401,5 @@ def compute_community(
     }
     if prs is not None:
         result["pull_requests"] = pr_health_metrics(prs, months, now)
+    result["quarterly"] = quarterly_metrics(repos_data, prs, months, now or datetime.now(UTC), result)
     return result
