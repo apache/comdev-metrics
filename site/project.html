@@ -724,6 +724,11 @@
                 `People whose first commit we have seen falls in the ${period} (history from ${c.history_start}).`,
                 months, c.new, int, partial));
         }
+        if (c.second_commit && Object.values(c.second_commit).some(v => v !== null)) {
+            tbody.appendChild(communityRow('New contributors with a second commit',
+                `Of those new in the ${period}, how many made another commit by the latest update.`,
+                months, c.second_commit, int, partial));
+        }
         if (c.concentration && Object.values(c.concentration).some(v => v !== null)) {
             tbody.appendChild(communityRow('Commit concentration',
                 '1 divided by the number of committers means an even split. 1 means one person made every commit.',

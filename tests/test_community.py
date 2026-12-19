@@ -98,6 +98,30 @@ def test_returning_after_a_gap_is_not_new():
     assert out["new"]["2026-10"] == 0
 
 
+def test_second_commit_counts_each_new_author_in_their_first_period():
+    data = {
+        "r1": _repo(m2025_03={"old": 1}, m2026_08={"old": 1, "bob": 1, "carol": 1},
+                    m2026_09={"dave": 4, "eve": 1}, m2026_10={"carol": 2, "frank": 1}),
+        "r2": _repo(m2026_08={"bob": 1}, m2026_11={"frank": 1}),
+    }
+    out = C.compute_community(data, None, "2026-08", "2026-10", NOW)
+    # Bob's second commit was in a different repo, Carol's was after a gap.
+    # Frank's second commit is beyond the end of this report.
+    assert out["contributors"]["new"] == {"2026-08": 2, "2026-09": 2, "2026-10": 1}
+    assert out["contributors"]["second_commit"] == {"2026-08": 2, "2026-09": 1, "2026-10": 0}
+    assert out["quarterly"]["contributors"]["second_commit"] == {"2026-Q3": 3, "2026-Q4": 0}
+
+
+def test_second_commit_withholds_incomplete_history():
+    data = {"r": {
+        **_repo(m2026_08={"alice": 2}),
+        "2026-09": {"commits": 3, "committer_list": ["alice", "bob"]},
+    }}
+    out = C.compute_community(data, None, "2026-08", "2026-10", NOW)
+    assert out["contributors"]["second_commit"] == {"2026-08": None, "2026-09": None, "2026-10": 0}
+    assert out["quarterly"]["contributors"]["second_commit"]["2026-Q3"] is None
+
+
 def test_same_author_in_two_repos_counts_once():
     data = {
         "r1": _repo(m2026_09={"alice": 2}),
