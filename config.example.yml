@@ -32,6 +32,9 @@ data_sources:
     # recently updated first. Each PR costs one extra GitHub API call. A PR with
     # no review yet is fetched again only after it is updated. 0 stops fetching.
     max_review_prs: 100
+    # Look up who closed unmerged PRs, newest first. Each lookup costs one API
+    # call. Results are cached. Set to 0 to disable these requests.
+    max_closure_prs: 25
     # Bot accounts are left out of commit/committer counts and reported as
     # excluded.bot_commits (built-in list in src/asfmetrics/bots.py).
     # Add project-specific bots, or exempt a person whose login looks like one:

@@ -747,6 +747,11 @@
             tbody.appendChild(communityRow('Stale pull requests',
                 `Share of open pull requests that have been open ${pr.stale_days} days or more.`,
                 months, pr.stale_share || {}, pct, partial));
+            if (pr.closure_coverage?.checked) {
+                tbody.appendChild(communityRow('Closed by a stale bot',
+                    `Pull requests closed as stale by automation in the ${period}. Gaps mean some closers are unknown.`,
+                    months, pr.stale_bot_closed, int, partial));
+            }
             tbody.appendChild(communityRow('Median time to merge',
                 `Median time from opening to merge, for pull requests merged in the ${period}.`,
                 months, pr.median_hours_to_merge || {}, fmtDuration, partial));
@@ -766,6 +771,10 @@
         const notes = [];
         if (quarterly) notes.push('Calendar quarters; incomplete quarters are shown lighter and excluded from comparisons.');
         if (vcs === 'svn') notes.push('Pull request measures are not available for Subversion projects.');
+        if (pr?.closure_coverage?.eligible) {
+            const {checked, eligible} = pr.closure_coverage;
+            notes.push(`Closer checked for ${checked} of ${eligible} PRs closed without merging.`);
+        }
         if (pr?.review_coverage?.eligible) {
             const {checked, eligible} = pr.review_coverage;
             notes.push(`Review history checked for ${checked} of ${eligible} collected PRs.`);

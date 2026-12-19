@@ -59,7 +59,7 @@ uv run pytest -v
 4. **Discovers** all mailing lists per project via Pony Mail Foal `preferences.json`
 5. **Collects** per-list message stats for a 12-month rolling window (with aggressive caching — past months are never re-fetched)
 6. **Collects** Git/VCS activity per project (commits, committers, PRs opened/merged) via GitHub API or SVN log
-7. **Measures** contributor and pull request health (new and sustained contributors, commit concentration, open and stale pull requests, time to merge) from the same GitHub data, with no extra API cost beyond one pass over open pull requests
+7. **Measures** contributor and pull request health (new and sustained contributors, commit concentration, open and stale pull requests, stale-bot closures, time to merge). Review and closure lookups have separate per-repository request limits in `config.example.yml`
 8. **Measures** mailing list replies (threads started, unanswered share, time to first reply) from the thread data the archive already returns
 9. **Classifies** project activity trends via deterministic quarter-over-quarter analysis (Sharp Decline / Declining / Dormant)
 10. **Writes** everything to a JSON data store (`site/data/`)

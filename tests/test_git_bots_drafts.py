@@ -275,3 +275,56 @@ def test_first_review_skips_the_author_and_bots(monkeypatch, reviews, expected):
     monkeypatch.setattr(GA.httpx, "get",
                         lambda *a, **kw: httpx.Response(200, json=payload, request=request))
     assert GA._fetch_first_review("apache", "x", 1, "alice") == expected
+
+
+def test_stale_closures_use_the_closer_not_the_author(monkeypatch):
+    closed = "2026-10-14T00:00:00Z"
+    records = {str(i): {"c": "2026-08-01T00:00:00Z", "x": closed} for i in range(1, 8)}
+    records["2"]["b"] = 1
+    records["6"]["d"] = 1
+    records["7"]["m"] = closed
+    actors = {"1": "stale[bot]", "2": "alice", "3": "github-actions[bot]", "4": "github-actions[bot]", "5": None}
+
+    def get(url, **kwargs):
+        number = url.split("/issues/")[1]
+        payload = {"closed_at": closed, "closed_by": {"login": actors[number]},
+                   "labels": [{"name": "Stale"}] if number in ("2", "3") else []}
+        return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(GA.httpx, "get", get)
+    monkeypatch.setattr(GA.CACHE, "twelve_months_ago_str", lambda: "2026-01")
+    GA._collect_closures("apache", "x", records, None, {})
+    assert [rec.get("s") for rec in records.values()] == [1, 0, 1, 0, None, None, None]
+
+
+def test_closure_budget_backfills_unknowns_and_retries_failures(monkeypatch):
+    records = {"1": {"x": "2026-10-01T00:00:00Z"}, "2": {"x": "2026-10-03T00:00:00Z"},
+               "3": {"x": "2024-01-01T00:00:00Z"}}
+    calls = []
+
+    def get(url, **kwargs):
+        number = url.rsplit("/", 1)[1]
+        calls.append(number)
+        if len(calls) == 1:
+            raise httpx.ConnectError("offline")
+        payload = {"closed_at": records[number]["x"], "closed_by": {"login": "alice"}}
+        return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(GA.httpx, "get", get)
+    monkeypatch.setattr(GA.CACHE, "twelve_months_ago_str", lambda: "2026-01")
+    for cap in (0, 1, 1, 1, 1):
+        GA._collect_closures("apache", "x", records, None, {"data_sources": {"git": {"max_closure_prs": cap}}})
+    assert calls == ["2", "2", "1"]
+    assert records["1"]["s"] == records["2"]["s"] == 0
+
+
+def test_cached_closer_belongs_to_one_closure(monkeypatch):
+    closed = "2026-10-02T00:00:00Z"
+    known = {"x": {str(n): {"x": closed, "s": 1} for n in (1, 2, 3)}}
+    prs = [_open_pr(n, "2026-10-05T00:00:00Z") for n in (1, 2, 3)]
+    prs[0].update(state="closed", closed_at=closed)
+    prs[1].update(state="closed", closed_at="2026-10-05T00:00:00Z")
+    _, store = _run_reviews(monkeypatch, prs, {}, known=known, cap=0)
+    assert store["x"]["1"]["s"] == 1
+    assert "s" not in store["x"]["2"]  # closed again
+    assert "s" not in store["x"]["3"]  # reopened
