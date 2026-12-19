@@ -205,19 +205,33 @@ def contributor_metrics(repos_data: dict, months: list[str]) -> dict:
     history_start = history[0] if history else None
 
     first_seen: dict[str, str] = {}
+    second_committers: set[str] = set()
+    report_end = max(months, default="")
     for month in history:
+        if month > report_end:
+            break
+        counts = per_month_counts.get(month, {})
         for author in per_month_names[month]:
+            # A second commit can be in the same month, even in another repo.
+            if author in first_seen or counts.get(author, 0) >= 2:
+                second_committers.add(author)
             first_seen.setdefault(author, month)
 
-    active, new, conc = {}, {}, {}
+    active, new, second_commit, conc = {}, {}, {}, {}
     for month in months:
         names = per_month_names.get(month, set())
         active[month] = len(names)
         # The first month of history would count everyone as new.
         if history_start is None or month <= history_start:
             new[month] = None
+            second_commit[month] = None
         else:
-            new[month] = sum(1 for a in names if first_seen.get(a) == month)
+            newcomers = {a for a in names if first_seen[a] == month}
+            new[month] = len(newcomers)
+            # Names-only caches cannot distinguish one commit from several.
+            second_commit[month] = (
+                None if has_counts.get(month) is False else len(newcomers & second_committers)
+            )
         if has_counts.get(month) is False:
             conc[month] = None
         else:
@@ -240,6 +254,7 @@ def contributor_metrics(repos_data: dict, months: list[str]) -> dict:
     return {
         "active": active,
         "new": new,
+        "second_commit": second_commit,
         "concentration": conc,
         "sustained": sustained,
         "absence_factor": absence,
@@ -359,7 +374,7 @@ def quarterly_metrics(
             if created and merged and merged.strftime("%Y-%m") in months:
                 quarter = _quarter_key(merged.strftime("%Y-%m"))
                 merge_hours.setdefault(quarter, []).append((merged - created).total_seconds() / 3600)
-    contributors = {"active": {}, "new": {}, "concentration": {}}
+    contributors = {"active": {}, "new": {}, "second_commit": {}, "concentration": {}}
     pull_requests = {
         "open_at_end": {}, "median_open_age_days": {}, "stale_share": {},
         "median_hours_to_merge": {},
@@ -384,10 +399,10 @@ def quarterly_metrics(
         contributors["concentration"][quarter] = (
             _round(concentration(counts), 3) if complete_counts else None
         )
-        new_values = [full_contrib["new"].get(m) for m in qmonths]
-        contributors["new"][quarter] = (
-            None if any(v is None for v in new_values) else sum(new_values)
-        )
+        # Each contributor belongs to exactly one first-commit month.
+        for metric in ("new", "second_commit"):
+            values = [full_contrib[metric].get(m) for m in qmonths]
+            contributors[metric][quarter] = None if any(v is None for v in values) else sum(values)
 
         if prs is not None:
             ph = monthly_metrics["pull_requests"]
