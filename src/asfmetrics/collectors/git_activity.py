@@ -73,6 +73,7 @@ RATE_LIMIT_FLOOR = 50
 DEFAULT_MAX_COMMIT_PAGES = 50
 DEFAULT_MAX_PR_PAGES = 30
 DEFAULT_MAX_REVIEW_PRS = 100
+DEFAULT_MAX_CLOSURE_PRS = 25
 PER_PAGE = 100
 
 # Global state for rate limit tracking
@@ -360,6 +361,37 @@ def _fetch_github_prs(
     return list(found.values()), truncated
 
 
+def _collect_closures(org: str, repo: str, records: dict, token: str | None, config: dict) -> None:
+    """Backfill closed, unmerged PRs. The pulls list has no closed_by field."""
+    limit = int(config.get("data_sources", {}).get("git", {}).get("max_closure_prs", DEFAULT_MAX_CLOSURE_PRS))
+    if limit <= 0:
+        return
+    cutoff = CACHE.twelve_months_ago_str()
+    extra, allow = bot_config(config)
+    pending = [
+        (rec["x"], number) for number, rec in records.items()
+        if rec.get("x", "") >= cutoff and not rec.get("m") and not rec.get("d") and "s" not in rec
+    ]
+    for closed, number in sorted(pending, reverse=True)[:limit]:
+        _check_rate_limit()
+        try:
+            resp = httpx.get(f"{GITHUB_API}/repos/{org}/{repo}/issues/{number}",
+                             headers=_github_headers(token), timeout=30)
+            resp.raise_for_status()
+            _update_rate_limit(resp)
+            issue = resp.json()
+        except (httpx.HTTPError, ValueError):
+            continue  # Leave unknown so the next run can retry.
+        actor = (issue.get("closed_by") or {}).get("login")
+        if not actor or issue.get("closed_at") != closed:
+            continue  # The PR could have reopened since the list was fetched.
+        # Generic automation closes PRs for other reasons too.
+        stale = any(label["name"].lower() == "stale" for label in issue.get("labels", []))
+        records[number]["s"] = int(
+            is_bot(actor, extra=extra, allow=allow) and (actor.lower() == "stale[bot]" or stale)
+        )
+
+
 def _fetch_first_review(
     org: str,
     repo: str,
@@ -492,6 +524,9 @@ def _aggregate_github_monthly(
                     rec["d"] = 1
                 else:
                     prior = known.get(str(pr["number"]), {})
+                    # "s" records a stale-bot closure (1) or another closer (0).
+                    if "s" in prior and prior.get("x") == rec.get("x") and "x" in rec and "m" not in rec:
+                        rec["s"] = prior["s"]
                     first_review = prior.get("r")
                     checked = bool(first_review or prior.get("v"))
                     looked_up = prior.get("u")
@@ -605,6 +640,8 @@ def collect_github_activity(
         stored_prs = cache.setdefault("prs", {})
         for repo_name, records in fresh_prs.items():
             stored_prs.setdefault(repo_name, {}).update(records)
+        for repo_name in repos:
+            _collect_closures(org, repo_name, stored_prs.get(repo_name, {}), token, config)
         # Truncation reflects the latest fetch: a repo that was capped before
         # stays flagged until an uncapped fetch covers it.
         prev_truncated = cache.get("_truncated", {})
@@ -642,6 +679,8 @@ def collect_github_activity(
             # rebuild would replace good data with less.
             cache["_errors"] = errors
             return _build_result_from_cache(project, "github", cache, org=org, repos=repos)
+    for repo_name, records in pr_store.items():
+        _collect_closures(org, repo_name, records, token, config)
     # An empty _fetched_at makes the next run re-fetch the full window.
     fetched_at = "" if errors else datetime.now(UTC).strftime("%Y-%m-%d")
 

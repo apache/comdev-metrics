@@ -355,3 +355,17 @@ def test_quarterly_metrics_recompute_unique_contributors_and_pr_medians():
     assert q["periods"] == ["2026-Q4"]
     assert q["contributors"]["active"]["2026-Q4"] == 2
     assert q["pull_requests"]["median_hours_to_merge"]["2026-Q4"] == 365.0
+
+
+def test_stale_bot_closures_group_by_closing_date_and_show_gaps():
+    prs = {"r": {
+        "1": {"c": "2026-03-01T00:00:00Z", "x": "2026-08-15T00:00:00Z", "s": 1},
+        "2": {"c": "2026-08-01T00:00:00Z", "x": "2026-09-11T00:00:00Z", "s": 0},
+        "3": {"c": "2026-08-01T00:00:00Z", "x": "2026-10-01T00:00:00Z"},
+        "4": {"c": "2026-08-01T00:00:00Z", "x": "2026-09-02T00:00:00Z", "d": 1},
+        "5": {"c": "2026-08-01T00:00:00Z", "x": "2026-09-12T00:00:00Z", "m": "2026-09-12T00:00:00Z"},
+    }}
+    out = C.compute_community({}, prs, "2026-08", "2026-10", NOW)
+    assert out["pull_requests"]["stale_bot_closed"] == {"2026-08": 1, "2026-09": 0, "2026-10": None}
+    assert out["pull_requests"]["closure_coverage"] == {"checked": 2, "eligible": 3}
+    assert out["quarterly"]["pull_requests"]["stale_bot_closed"] == {"2026-Q3": 1, "2026-Q4": None}

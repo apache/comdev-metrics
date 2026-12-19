@@ -286,6 +286,8 @@ def pr_health_metrics(prs: dict, months: list[str], now: datetime | None = None)
     now = now or datetime.now(UTC)
 
     parsed = []
+    stale_bot_closed = dict.fromkeys(months, 0)
+    checked = eligible = 0
     for repo_prs in prs.values():
         for rec in repo_prs.values():
             if rec.get("d"):
@@ -296,6 +298,16 @@ def pr_health_metrics(prs: dict, months: list[str], now: datetime | None = None)
             merged = parse_time(rec.get("m"))
             closed = merged or parse_time(rec.get("x"))
             parsed.append((created, merged, closed))
+            if closed and not merged:
+                month = closed.strftime("%Y-%m")
+                if month in stale_bot_closed:
+                    eligible += 1
+                    if "s" not in rec:
+                        stale_bot_closed[month] = None
+                    else:
+                        checked += 1
+                        if stale_bot_closed[month] is not None:
+                            stale_bot_closed[month] += rec["s"]
 
     open_at_end, median_age, stale_share, median_merge, merged_n = {}, {}, {}, {}, {}
     for month in months:
@@ -324,6 +336,8 @@ def pr_health_metrics(prs: dict, months: list[str], now: datetime | None = None)
         "open_at_end": open_at_end,
         "median_open_age_days": median_age,
         "stale_share": stale_share,
+        "stale_bot_closed": stale_bot_closed,
+        "closure_coverage": {"checked": checked, "eligible": eligible},
         "median_hours_to_merge": median_merge,
         "merged_n": merged_n,
         **_first_review_metrics(prs, months),
@@ -362,7 +376,7 @@ def quarterly_metrics(
     contributors = {"active": {}, "new": {}, "concentration": {}}
     pull_requests = {
         "open_at_end": {}, "median_open_age_days": {}, "stale_share": {},
-        "median_hours_to_merge": {},
+        "median_hours_to_merge": {}, "stale_bot_closed": {},
     }
 
     full_contrib = monthly_metrics["contributors"]
@@ -395,6 +409,8 @@ def quarterly_metrics(
             pull_requests["open_at_end"][quarter] = ph["open_at_end"].get(last)
             pull_requests["median_open_age_days"][quarter] = ph["median_open_age_days"].get(last)
             pull_requests["stale_share"][quarter] = ph["stale_share"].get(last)
+            closures = [ph["stale_bot_closed"][m] for m in qmonths]
+            pull_requests["stale_bot_closed"][quarter] = None if None in closures else sum(closures)
             merge_samples = merge_hours.get(quarter, [])
             pull_requests["median_hours_to_merge"][quarter] = (
                 _round(median(merge_samples)) if merge_samples else None
