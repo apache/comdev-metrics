@@ -183,6 +183,17 @@
         </div>
     </div>
 
+    <div class="section" id="jira-section" style="display:none">
+        <h2>Jira Activity</h2>
+        <table id="jira-table">
+            <thead><tr>
+                <th>Issues</th><th style="text-align:right">Last full month</th>
+                <th style="text-align:right">Change</th><th style="width:140px">Trend</th>
+            </tr></thead>
+            <tbody></tbody>
+        </table>
+    </div>
+
     <div class="section" id="git-section" style="display:none">
         <h2>Git/VCS Activity (12 Months)</h2>
         <div class="stats-bar" id="git-stats" style="margin-bottom:1rem"></div>
@@ -396,6 +407,7 @@
             const gitResp = await loadData(`data/${encodeURIComponent(id)}_git.json`);
             const git = gitResp.ok ? await gitResp.json() : null;
             renderSourceStatus(ml, git);
+            if (git?.jira) renderJira(git.jira);
             addSourceStatus('Committee roster', committeesResp.ok ? 'ok' : 'degraded');
             addSourceStatus('Releases', releasesResp.ok ? 'ok' : 'degraded');
             if (gitResp.ok) {
@@ -555,6 +567,19 @@
         item.className = `source-status ${state === 'degraded' ? 'degraded' : state === 'n/a' ? 'na' : ''}`;
         item.textContent = `${name}: ${state}${detail ? ` (${detail})` : ''}`;
         document.getElementById('source-status').appendChild(item);
+    }
+
+    function renderJira(jira) {
+        addSourceStatus('Jira', jira.status, jira._fetched_at ? `${jira.key} as of ${jira._fetched_at}` : jira.key);
+        if (!jira.opened) return;
+        const months = Object.keys(jira.opened).sort();
+        const partial = months[months.length - 1];
+        const tbody = document.querySelector('#jira-table tbody');
+        tbody.replaceChildren(
+            communityRow('Opened', 'Issues created in the month.', months, jira.opened, String, partial),
+            communityRow('Resolved', 'Issues by current resolution date.', months, jira.resolved, String, partial),
+        );
+        document.getElementById('jira-section').style.display = 'block';
     }
 
     function renderSourceStatus(ml, git) {

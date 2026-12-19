@@ -59,8 +59,11 @@ schedule:
 #   svn_path: full SVN URL (for svn backend)
 #   github_org: override GitHub org (default: "apache")
 #   repos: [list, of, repo, names] — override auto-discovered repos
+#   jira_key: collect public ASF Jira activity alongside version control
 #
 project_overrides:
+  cassandra:
+    jira_key: CASSANDRA
   apr:
     vcs: svn
     svn_path: https://svn.apache.org/repos/asf/apr/apr/trunk

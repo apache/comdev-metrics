@@ -23,6 +23,7 @@ from asfmetrics.collectors.git_activity import (
     get_rate_limit_status,
 )
 from asfmetrics.collectors.github_repos import collect_repo_inventory
+from asfmetrics.collectors.jira import collect_jira_activity
 from asfmetrics.collectors.projects_apache_org import (
     collect_projects_apache_org,
 )
@@ -294,6 +295,9 @@ def main():
             try:
                 progress_str = f"[{i}/{total}] "
                 git_stats = collect_git_activity(project, config, progress=progress_str)
+                jira = collect_jira_activity(project, config, force=args.force_refresh)
+                if jira and git_stats:
+                    git_stats["jira"] = jira
                 totals = git_stats.get("totals", {}) if git_stats else {}
                 has_activity = (
                     totals.get("commits", 0) > 0

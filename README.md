@@ -131,6 +131,16 @@ uses `svn log`.
 
 See `config.example.yml` for full documentation of override options.
 
+### Jira activity
+
+Set `jira_key: CASSANDRA` under `project_overrides.cassandra` to include public
+ASF Jira counts on the project page. Projects without a key make no Jira requests.
+The VCS phase writes monthly UTC counts to the `jira` block in `<project>_git.json`.
+Issues count once by creation date and once by their current resolution date, so
+reopening an issue can change an earlier month's total. A failed refresh shows
+the last complete snapshot with a degraded status. Same-day runs reuse the
+snapshot unless `--force-refresh` is set.
+
 ## Project Structure
 
 ```
