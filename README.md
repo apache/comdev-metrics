@@ -54,7 +54,7 @@ uv run pytest -v
 ## What It Does
 
 1. **Fetches** foundation-wide data from projects.apache.org JSON files (committees, rosters, podlings, repositories) and releases from the [ASF release catalog](https://release-catalog.apache.org/project_releases.json)
-2. **Detects** new committers via Whimsy LDAP `createTimestamp`, cross-referenced with project group membership
+2. **Detects** new committers from Whimsy's account creation dates (corrected for accounts created before May 2009), cross-referenced with project group membership
 3. **Detects** roster changes (new committers/PMC members) by diffing committee data between runs
 4. **Discovers** all mailing lists per project via Pony Mail Foal `preferences.json`
 5. **Collects** per-list message stats for a 12-month rolling window (with aggressive caching — past months are never re-fetched)
@@ -209,7 +209,7 @@ Options:
 The CLI runs these phases in order:
 
 1. **Repo inventory** — GitHub org listing → `_project_map.json` (only when needed: first run, `--refresh-repos`, or `--force-refresh`)
-2. **Foundation data** — projects.apache.org JSON + Whimsy LDAP new committer dates + roster diffing
+2. **Foundation data** — projects.apache.org JSON + Whimsy account creation dates for new committers + roster diffing
 3. **Mailing lists** — per-project Pony Mail stats (skipped with `--skip-mailing-lists`) + summary file
 4. **Git/VCS activity** — per-project GitHub API or SVN log (skipped with `--skip-git`)
 5. **Activity trend classification** — deterministic QoQ trend analysis → `activity_trends.json`
