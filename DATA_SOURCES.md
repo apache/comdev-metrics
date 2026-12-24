@@ -78,6 +78,7 @@ Source: `https://svn.apache.org/repos/asf/comdev/projects.apache.org/trunk/`
 
 - **Mailing lists**: Pony Mail API (`lists.apache.org/api/`) — no auth needed
   - Aggressive caching: past months immutable, only current month refreshed
+  - New lists looked for once per calendar month
   - Summary file (`mailing_summary.json`) avoids 200+ individual fetches on dashboard load
 - **Git metrics**: GitHub API (`api.github.com/orgs/apache`) — public, rate-limited (use token from `.secrets`)
   - Also supports SVN via `svn log --xml` for projects configured with `vcs: svn` or auto-detected from `repositories.json`

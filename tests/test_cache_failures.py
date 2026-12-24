@@ -152,6 +152,7 @@ def _patch_ml(monkeypatch, replies):
     """replies: {list_name: (stats, ok)}."""
     monkeypatch.setattr(ML, "_fetch_current_month_stats_checked",
                         lambda name, domain, base_url=None: replies[name])
+    monkeypatch.setattr(ML, "discover_lists", lambda base_url: {"proj.apache.org": dict.fromkeys(replies, 1)})
     monkeypatch.setattr(ML, "_participants_by_month_hybrid", lambda *a, **k: {})
     monkeypatch.setattr(ML, "_backfill_missing_participants", lambda *a, **k: 0)
 

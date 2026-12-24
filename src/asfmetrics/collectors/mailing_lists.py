@@ -477,6 +477,76 @@ def _merge_replies(list_data: dict, stats: dict) -> None:
             cached[m] = values
 
 
+def _fetch_full_list(
+    list_name: str, domain: str, base_url: str, timespan: str,
+) -> tuple[dict | None, bool, bool]:
+    """Fetch one list from scratch, for the whole reporting window.
+
+    Returns (entry, ok, incomplete). ``entry`` is None when the list had no
+    mail or the request failed; ``ok`` is False only when it failed.
+    """
+    # Fetch one month wider than the reporting window so the emails[]
+    # array covers the participant boundary month (see
+    # _widen_timespan_one_month). active_months is full history either
+    # way; only the emails[] coverage matters here.
+    fetch_span = _widen_timespan_one_month(timespan)
+    stats, ok = _request_list_stats(list_name, domain, base_url, fetch_span)
+    if not stats:
+        return None, ok, False
+    active_months = stats.get("active_months", {})
+
+    # Only compute participants for the reporting window; older
+    # months are never shown and must not trigger per-month calls.
+    # Use the participant-window start (one month earlier than the
+    # 12-month cutoff) so the chart's leftmost bar always has a
+    # participant value — see participant_window_start_str().
+    cutoff = CACHE.participant_window_start_str()
+    window_months = {k: v for k, v in active_months.items() if k >= cutoff}
+    failed_months: set[str] = set()
+    pbm = _participants_by_month_hybrid(
+        list_name, domain, window_months,
+        stats.get("emails", []), base_url,
+        failures=failed_months,
+    )
+    return {
+        "list_name": list_name,
+        "list_id": f"{list_name}@{domain}",
+        "messages": stats.get("hits", 0),
+        "participants": stats.get("numparts", 0),
+        "threads": stats.get("no_threads", 0),
+        "active_months": active_months,
+        "participants_by_month": pbm,
+        "replies_by_month": _replies_in_window(stats, cutoff),
+    }, True, bool(failed_months) or _archive_capped(stats)
+
+
+def _add_missing_lists(
+    domain: str, base_url: str, timespan: str, cache: dict,
+) -> tuple[bool, bool]:
+    """Add lists that are not in the cache but now have mail in the window.
+
+    These are lists created, or used again, after the cache was built. Checked
+    once per calendar month. Returns (ok, incomplete).
+    """
+    this_month = CACHE.current_month_str()
+    if cache.get("_discovered_month") == this_month:
+        return True, False
+    discovered = discover_lists(base_url)  # empty when the request failed
+    all_ok, any_incomplete = bool(discovered), False
+    for list_name in discovered.get(domain, {}):
+        list_id = f"{list_name}@{domain}"
+        if list_id in cache["lists"]:
+            continue
+        entry, ok, incomplete = _fetch_full_list(list_name, domain, base_url, timespan)
+        all_ok &= ok
+        any_incomplete |= incomplete
+        if entry:
+            cache["lists"][list_id] = entry
+    if all_ok:
+        cache["_discovered_month"] = this_month
+    return all_ok, any_incomplete
+
+
 def collect_mailing_list_stats(
     project: str, config: dict,
     mail_domain_map: dict[str, str] | None = None,
@@ -485,7 +555,8 @@ def collect_mailing_list_stats(
 
     Caching behavior:
       - If cache exists and was fetched this month: return cached data (no API calls).
-      - If cache exists but from a previous month: only refresh current month data.
+      - If cache exists but is older than today: refresh the current and previous
+        month, and once per calendar month also look for lists that are new.
       - If no cache: full fetch, then cache the result.
 
     Past months are immutable — once a month ends, its data never changes.
@@ -584,6 +655,10 @@ def collect_mailing_list_stats(
                 list_data["participants"] = stats.get("numparts", list_data.get("participants", 0))
                 list_data["threads"] = stats.get("no_threads", list_data.get("threads", 0))
 
+        ok, incomplete = _add_missing_lists(domain, base_url, timespan, cache)
+        any_failed |= not ok
+        incomplete_archive |= incomplete
+
         # Leave the date alone on request failure so the next run retries.
         if not any_failed:
             cache["_fetched_at"] = datetime.now(UTC).strftime("%Y-%m-%d")
@@ -611,47 +686,13 @@ def collect_mailing_list_stats(
     incomplete_archive = False
 
     for list_name in project_lists:
-        # Fetch one month wider than the reporting window so the emails[]
-        # array covers the participant boundary month (see
-        # _widen_timespan_one_month). active_months is full history either
-        # way; only the emails[] coverage matters here.
-        fetch_span = _widen_timespan_one_month(timespan)
-        stats, request_ok = _request_list_stats(list_name, domain, base_url, fetch_span)
+        list_entry, request_ok, incomplete = _fetch_full_list(list_name, domain, base_url, timespan)
         if not request_ok:
             rebuild_failed = True
-        if stats:
-            list_id = f"{list_name}@{domain}"
-            active_months = stats.get("active_months", {})
-
-            # Only compute participants for the reporting window; older
-            # months are never shown and must not trigger per-month calls.
-            # Use the participant-window start (one month earlier than the
-            # 12-month cutoff) so the chart's leftmost bar always has a
-            # participant value — see participant_window_start_str().
-            cutoff = CACHE.participant_window_start_str()
-            window_months = {
-                k: v for k, v in active_months.items() if k >= cutoff
-            }
-            failed_months: set[str] = set()
-            pbm = _participants_by_month_hybrid(
-                list_name, domain, window_months,
-                stats.get("emails", []), base_url,
-                failures=failed_months,
-            )
-            incomplete_archive |= bool(failed_months) or _archive_capped(stats)
-
-            list_entry = {
-                "list_name": list_name,
-                "list_id": list_id,
-                "messages": stats.get("hits", 0),
-                "participants": stats.get("numparts", 0),
-                "threads": stats.get("no_threads", 0),
-                "active_months": active_months,
-                "participants_by_month": pbm,
-                "replies_by_month": _replies_in_window(stats, cutoff),
-            }
+        incomplete_archive |= incomplete
+        if list_entry:
             active_lists.append(list_entry)
-            cache_lists[list_id] = list_entry
+            cache_lists[list_entry["list_id"]] = list_entry
 
     if old_cache and (rebuild_failed or not active_lists):
         # A request failed during the rebuild. The old cache is complete for
@@ -668,6 +709,7 @@ def collect_mailing_list_stats(
         "_fetched_at": datetime.now(UTC).strftime("%Y-%m-%d"),
         "_project": project,
         "_domain": domain,
+        "_discovered_month": CACHE.current_month_str(),
         "lists": cache_lists,
         "_degraded": rebuild_failed or incomplete_archive,
     }
