@@ -78,6 +78,12 @@ Data is aggressively cached to minimize API calls:
 - **Past months are immutable.** Once a month ends, its data can never change in
   the archive or git history. Cached data for completed months is never re-fetched.
 - **Only the current month is refreshed** on each run (since it's still in progress).
+  For mailing lists the previous month is refreshed too, in case mail arrived after the
+  last run.
+- **12-month totals for mailing lists:** distinct participants and threads cannot be added
+  up from single months, so they need a request for the whole window. That request is made
+  once per calendar month for each list. If it fails, the old totals stay and the next run
+  tries again.
 - **Same-day re-runs skip** (cache hit) — no redundant API calls during testing.
 - **Cache locations:**
   - Mailing lists: `site/data/_cache/mailing_lists/<project>.json`

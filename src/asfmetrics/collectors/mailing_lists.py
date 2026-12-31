@@ -458,6 +458,12 @@ def _replies_in_window(stats: dict, first_month: str) -> dict:
     return {m: v for m, v in found.items() if m >= first_month}
 
 
+def _previous_month() -> str:
+    now = datetime.now(UTC)
+    year, month = (now.year, now.month - 1) if now.month > 1 else (now.year - 1, 12)
+    return f"{year}-{month:02d}"
+
+
 def _merge_replies(list_data: dict, stats: dict) -> None:
     """Fold a 2-month refresh into the cached reply numbers.
 
@@ -465,9 +471,7 @@ def _merge_replies(list_data: dict, stats: dict) -> None:
     cuts off threads begun before it. So only the previous and the current
     month are taken from it. Earlier months stay as they were.
     """
-    now = datetime.now(UTC)
-    year, month = (now.year, now.month - 1) if now.month > 1 else (now.year - 1, 12)
-    previous = f"{year}-{month:02d}"
+    previous = _previous_month()
     found = REPLIES.reply_metrics(
         stats.get("thread_struct"), stats.get("emails"), _normalize_sender
     )
@@ -475,6 +479,27 @@ def _merge_replies(list_data: dict, stats: dict) -> None:
     for m, values in found.items():
         if m >= previous:
             cached[m] = values
+
+
+def _refresh_window_totals(
+    list_name: str, domain: str, base_url: str, timespan: str, list_data: dict,
+) -> bool:
+    """Refresh the totals that cannot be added up from single months.
+
+    The same person or thread can appear in several months, so participants
+    and threads for the whole window need a request for the whole window.
+    That is a large reply, so ask once per calendar month. Returns False if
+    the request failed; the old totals then stay, and the next run retries.
+    """
+    this_month = CACHE.current_month_str()
+    if list_data.get("totals_month") == this_month:
+        return True
+    stats, ok = _request_list_stats(list_name, domain, base_url, timespan)
+    if ok:
+        list_data["participants"] = (stats or {}).get("numparts", 0)
+        list_data["threads"] = (stats or {}).get("no_threads", 0)
+        list_data["totals_month"] = this_month
+    return ok
 
 
 def collect_mailing_list_stats(
@@ -485,7 +510,8 @@ def collect_mailing_list_stats(
 
     Caching behavior:
       - If cache exists and was fetched this month: return cached data (no API calls).
-      - If cache exists but from a previous month: only refresh current month data.
+      - If cache exists but is older than today: refresh the current and previous
+        month, and once per calendar month also the whole-window totals.
       - If no cache: full fetch, then cache the result.
 
     Past months are immutable — once a month ends, its data never changes.
@@ -550,11 +576,13 @@ def collect_mailing_list_stats(
                     cached_months[month_key] = count
                 list_data["active_months"] = cached_months
                 # Recompute participants for the refreshed months and merge.
-                # Past months are immutable; only the 2M window is overwritten.
+                # Past months are immutable. active_months covers the whole
+                # history even in a 2M reply, but emails[] does not, so counting
+                # an older month from it would replace a good number with 0.
                 # Use the hybrid strategy scoped to just the months this 2M
                 # window returned, so a high-volume current month still gets
                 # an authoritative per-month numparts call.
-                refreshed = set(months.keys())
+                refreshed = {m for m in months if m >= _previous_month()}
                 failed_months: set[str] = set()
                 fresh_parts = _participants_by_month_hybrid(
                     list_name, domain, cached_months,
@@ -581,8 +609,8 @@ def collect_mailing_list_stats(
                     v for k, v in cached_months.items()
                     if k >= CACHE.twelve_months_ago_str()
                 )
-                list_data["participants"] = stats.get("numparts", list_data.get("participants", 0))
-                list_data["threads"] = stats.get("no_threads", list_data.get("threads", 0))
+            if not _refresh_window_totals(list_name, domain, base_url, timespan, list_data):
+                any_failed = True
 
         # Leave the date alone on request failure so the next run retries.
         if not any_failed:
@@ -646,6 +674,7 @@ def collect_mailing_list_stats(
                 "messages": stats.get("hits", 0),
                 "participants": stats.get("numparts", 0),
                 "threads": stats.get("no_threads", 0),
+                "totals_month": CACHE.current_month_str(),
                 "active_months": active_months,
                 "participants_by_month": pbm,
                 "replies_by_month": _replies_in_window(stats, cutoff),

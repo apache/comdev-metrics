@@ -36,6 +36,9 @@ def _stats(with_reply=True):
     }
 
 
+REAL_HYBRID = ML._participants_by_month_hybrid
+
+
 @pytest.fixture(autouse=True)
 def quiet_extras(monkeypatch):
     monkeypatch.setattr(ML, "_participants_by_month_hybrid", lambda *a, **k: {THIS_MONTH: 2})
@@ -197,3 +200,79 @@ def test_failed_participant_backfill_marks_source_degraded(monkeypatch, config):
     monkeypatch.setattr(ML, "_backfill_missing_participants", failed_backfill)
     result = ML.collect_mailing_list_stats("proj", config)
     assert result["source_status"]["status"] == "degraded"
+
+
+# --- whole-window totals ----------------------------------------------------------
+
+
+class _Pony:
+    """Answers like Pony Mail: a short window has fewer people and threads."""
+
+    def __init__(self, fail=()):
+        self.fail, self.calls = fail, []
+
+    def __call__(self, url, payload):
+        key = (payload["list"], payload["d"])
+        self.calls.append(key)
+        if key in self.fail:
+            raise ML.httpx.ConnectError("down")
+        short = payload["d"] == "lte=2M"
+        body = {**_stats(), "numparts": 3 if short else 80, "no_threads": 2 if short else 200}
+        return ML.httpx.Response(200, json=body, request=ML.httpx.Request("POST", url))
+
+
+def _month_old_cache(config):
+    _old_cache(config)
+    cache = CACHE.load_cache("proj", config, "mailing_lists")
+    cache.update(_schema=ML.SCHEMA_VERSION, _fetched_at="2020-01-01")
+    cache["lists"]["dev@proj.apache.org"].update(participants=75, threads=190)
+    CACHE.save_cache("proj", cache, config, "mailing_lists")
+
+
+def _run_next_day(config):
+    cache = CACHE.load_cache("proj", config, "mailing_lists")
+    cache["_fetched_at"] = "2020-01-01"
+    CACHE.save_cache("proj", cache, config, "mailing_lists")
+    return ML.collect_mailing_list_stats("proj", config)
+
+
+def test_refresh_keeps_totals_for_the_whole_window(monkeypatch, config):
+    _month_old_cache(config)
+    pony = _Pony()
+    monkeypatch.setattr(ML, "_pony_post", pony)
+    dev = ML.collect_mailing_list_stats("proj", config)["active_lists"][0]
+    assert (dev["participants"], dev["threads"]) == (80, 200)
+
+    pony.calls.clear()
+    dev = _run_next_day(config)["active_lists"][0]
+    assert (dev["participants"], dev["threads"]) == (80, 200)
+    assert pony.calls == [("dev", "lte=2M")]  # the large request runs once a month
+
+
+def test_failed_totals_request_keeps_old_totals_and_retries(monkeypatch, config):
+    _month_old_cache(config)
+    monkeypatch.setattr(ML, "_pony_post", _Pony(fail=[("dev", "lte=12M")]))
+    result = ML.collect_mailing_list_stats("proj", config)
+    dev = result["active_lists"][0]
+    assert (dev["participants"], dev["threads"]) == (75, 190)
+    assert result["source_status"]["status"] == "degraded"
+
+    monkeypatch.setattr(ML, "_pony_post", _Pony())
+    assert ML.collect_mailing_list_stats("proj", config)["active_lists"][0]["participants"] == 80
+
+
+def test_refresh_keeps_participants_of_older_months(monkeypatch, config):
+    """active_months lists every month, but a 2-month reply has only recent emails."""
+    y, m = int(THIS_MONTH[:4]), int(THIS_MONTH[5:])
+    older = f"{y - (m <= 5)}-{(m - 6) % 12 + 1:02d}"  # five months ago
+    _month_old_cache(config)
+    cache = CACHE.load_cache("proj", config, "mailing_lists")
+    cache["lists"]["dev@proj.apache.org"].update(
+        active_months={older: 9, THIS_MONTH: 1}, participants_by_month={older: 7, THIS_MONTH: 1})
+    CACHE.save_cache("proj", cache, config, "mailing_lists")
+    monkeypatch.setattr(ML, "_participants_by_month_hybrid", REAL_HYBRID)
+    monkeypatch.setattr(ML, "_request_list_stats", lambda *a, **k: (
+        {**_stats(), "active_months": {older: 9, THIS_MONTH: 2}}, True))
+    dev = ML.collect_mailing_list_stats("proj", config)["active_lists"][0]
+    assert dev["participants_by_month"][older] == 7
+    assert dev["participants_by_month"][THIS_MONTH] > 0

@@ -107,7 +107,9 @@
         <ul>
             <li>A collector runs weekly, fetching data from the sources above.</li>
             <li>Data is cached aggressively — past months are immutable and never re-fetched.</li>
-            <li>Only the current month's data is refreshed on each run.</li>
+            <li>Only the current month's data is refreshed on each run. For mailing lists the previous
+            month is refreshed too, and the 12-month participant and thread totals are updated
+            once a month.</li>
             <li>After collection, an activity classification pass categorizes projects by trend
             (Sharp Decline / Declining / Dormant) from the collected data using fixed thresholds.</li>
             <li>The output is static HTML + JSON — no live server or database.</li>
