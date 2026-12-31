@@ -609,7 +609,10 @@ def collect_mailing_list_stats(
                     v for k, v in cached_months.items()
                     if k >= CACHE.twelve_months_ago_str()
                 )
-            if not _refresh_window_totals(list_name, domain, base_url, timespan, list_data):
+            # Skip the totals request when the two-month request failed: it is
+            # likely to fail too. The cached totals stay, and the next run
+            # retries because the cache date is left alone below.
+            if ok and not _refresh_window_totals(list_name, domain, base_url, timespan, list_data):
                 any_failed = True
 
         # Leave the date alone on request failure so the next run retries.
