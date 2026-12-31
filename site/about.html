@@ -96,7 +96,7 @@
                 <tr>
                     <td><strong>New committer dates</strong></td>
                     <td><a href="https://whimsy.apache.org/public/public_ldap_people.json">Whimsy LDAP</a></td>
-                    <td>Account creation timestamps from <code>public_ldap_people.json</code>, cross-referenced with project group membership</td>
+                    <td>Account creation dates from <code>public_ldap_people.json</code>, which Whimsy corrects for accounts created before May 2009. Cross-referenced with project group membership</td>
                 </tr>
             </tbody>
         </table>
@@ -164,9 +164,11 @@
         <h3>Community Growth</h3>
         <p>Tracks both new committers and new PMC members:</p>
         <ul>
-            <li><strong>New committers</strong> — detected via LDAP <code>createTimestamp</code> from
-            <a href="https://whimsy.apache.org/public/public_ldap_people.json">Whimsy</a>,
-            cross-referenced with <code>people.json</code> group membership to determine project affiliation.</li>
+            <li><strong>New committers</strong> — detected from account creation dates in the
+            <a href="https://whimsy.apache.org/public/public_ldap_people.json">Whimsy</a> public LDAP data.
+            Whimsy corrects the dates of accounts created before May 2009, where LDAP's own
+            <code>createTimestamp</code> is not accurate. Cross-referenced with <code>people.json</code>
+            group membership to determine project affiliation.</li>
             <li><strong>New PMC members</strong> — from roster dates in the committees data on projects.apache.org.</li>
         </ul>
         <p>The Community Growth tab on the overview page shows both in a two-color chart
@@ -229,9 +231,12 @@
     <div class="section">
         <h2>Limitations</h2>
         <ul>
-            <li>Committer detection relies on LDAP <code>createTimestamp</code> — this reflects
+            <li>Committer detection relies on the account creation date in Whimsy's public LDAP data — this reflects
             when the ASF account was created, which is typically the committer grant date but
-            may differ slightly for people who had accounts before being invited to a project.</li>
+            may differ slightly for people who had accounts before being invited to a project.
+            LDAP's <code>createTimestamp</code> is set when a record is created, and some early
+            records were dropped and recreated, so Whimsy overrides the dates of the accounts in
+            <a href="https://github.com/apache/whimsy/blob/master/lib/whimsy/asf/person/override-dates.rb">its override table</a>. Accounts that are not in that table use the LDAP value.</li>
             <li>Committees that release many components (e.g. Maven, Sling, Commons) count each component release separately.</li>
             <li>Bot activity is not yet filtered from commit/PR counts.</li>
             <li>Projects that are SVN-only but not yet detected may show zero git activity.</li>

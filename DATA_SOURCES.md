@@ -32,7 +32,7 @@ Where does the authoritative data live?
 | --- | --- | --- | --- |
 | **PMC membership** | `committee-info.txt` (private SVN) | Via Whimsy JSON | Updated by Secretary |
 | **Committer list** | LDAP (`id.apache.org`) | Via Whimsy `public_ldap_projects.json` |  |
-| **Committer creation dates** | LDAP `createTimestamp` | Via Whimsy `public_ldap_people.json` | Used for new committer detection |
+| **Committer creation dates** | LDAP `createTimestamp` (not accurate before 2009) | Via Whimsy `public_ldap_people.json`, which applies Whimsy's [override dates](https://github.com/apache/whimsy/blob/master/lib/whimsy/asf/person/override-dates.rb) | Used for new committer detection |
 | **Podling status** | `incubator/.../podlings.xml` | Via Whimsy `public_podling_status.json` | Maintained by VP Incubator |
 | **Project metadata** | DOAP files (maintained by each PMC) | Listed in `data/projects.xml` on SVN |  |
 | **Retired projects** | `committee-info.yaml` + Attic | Via Whimsy `committee-retired.json` |  |
@@ -48,7 +48,7 @@ Base URL: `https://whimsy.apache.org/public/`
 | `committee-retired.json` | Retired committees | Project lifecycle |
 | `public_ldap_projects.json` | PMC/podling owners + members | Committer additions |
 | `public_podling_status.json` | Podling incubation status | Project lifecycle |
-| `public_ldap_people.json` | Person names, disabled status, **createTimestamp** | New committer dates (12-month detection) |
+| `public_ldap_people.json` | Person names, disabled status, **createTimestamp** (Whimsy-corrected for accounts created before May 2009) | New committer dates (12-month detection) |
 | `icla-info.json` | ICLA signers with committer IDs |  |
 
 These are regenerated hourly by Whimsy cron jobs **only when underlying data changes**.
@@ -84,7 +84,7 @@ Source: `https://svn.apache.org/repos/asf/comdev/projects.apache.org/trunk/`
   - Per-project VCS override in `config.yml` → `project_overrides:`
   - Per-repo monthly breakdown with aggressive caching (same-day = skip, next-day = incremental)
   - Rate-limit tracking with automatic pause-and-wait at 50 remaining calls
-- **New committers**: Whimsy `public_ldap_people.json` `createTimestamp`, cross-referenced with `people.json` group membership
+- **New committers**: Whimsy `public_ldap_people.json` `createTimestamp` (Whimsy-corrected for accounts created before May 2009), cross-referenced with `people.json` group membership
   - 12-month window, grouped by project, output to `new_committers.json`
 - **Project roster changes**: Whimsy/projects.apache.org JSON (diff `committee-info.json` between runs)
 - **Project list**: projects.apache.org `committees.json` + `podlings.json` (TLPs + active podlings)
