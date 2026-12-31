@@ -36,8 +36,12 @@ def _stats(with_reply=True):
     }
 
 
+REAL_HYBRID = ML._participants_by_month_hybrid
+
+
 @pytest.fixture(autouse=True)
 def quiet_extras(monkeypatch):
+    monkeypatch.setattr(ML, "_pony_post", _Pony())  # no test may reach lists.apache.org
     monkeypatch.setattr(ML, "_participants_by_month_hybrid", lambda *a, **k: {THIS_MONTH: 2})
     monkeypatch.setattr(ML, "_backfill_missing_participants", lambda *a, **k: 0)
 
@@ -199,13 +203,13 @@ def test_failed_participant_backfill_marks_source_degraded(monkeypatch, config):
     assert result["source_status"]["status"] == "degraded"
 
 
-# --- new lists ----------------------------------------------------------------------
+# --- whole-window totals ----------------------------------------------------------
 
 
 class _Pony:
     """Answers like Pony Mail: a short window has fewer people and threads."""
 
-    def __init__(self, lists, fail=()):
+    def __init__(self, lists=("dev",), fail=()):
         self.lists, self.fail, self.calls = lists, fail, []
 
     def __call__(self, url, payload):
@@ -234,6 +238,51 @@ def _run_next_day(config):
     cache["_fetched_at"] = "2020-01-01"
     CACHE.save_cache("proj", cache, config, "mailing_lists")
     return ML.collect_mailing_list_stats("proj", config)
+
+
+def test_refresh_keeps_totals_for_the_whole_window(monkeypatch, config):
+    _month_old_cache(config)
+    pony = _Pony()
+    monkeypatch.setattr(ML, "_pony_post", pony)
+    dev = ML.collect_mailing_list_stats("proj", config)["active_lists"][0]
+    assert (dev["participants"], dev["threads"]) == (80, 200)
+
+    pony.calls.clear()
+    dev = _run_next_day(config)["active_lists"][0]
+    assert (dev["participants"], dev["threads"]) == (80, 200)
+    assert pony.calls == [("dev", "lte=2M")]  # the large request runs once a month
+
+
+def test_failed_totals_request_keeps_old_totals_and_retries(monkeypatch, config):
+    _month_old_cache(config)
+    monkeypatch.setattr(ML, "_pony_post", _Pony(fail=[("dev", "lte=12M")]))
+    result = ML.collect_mailing_list_stats("proj", config)
+    dev = result["active_lists"][0]
+    assert (dev["participants"], dev["threads"]) == (75, 190)
+    assert result["source_status"]["status"] == "degraded"
+
+    monkeypatch.setattr(ML, "_pony_post", _Pony())
+    assert ML.collect_mailing_list_stats("proj", config)["active_lists"][0]["participants"] == 80
+
+
+def test_refresh_keeps_participants_of_older_months(monkeypatch, config):
+    """active_months lists every month, but a 2-month reply has only recent emails."""
+    y, m = int(THIS_MONTH[:4]), int(THIS_MONTH[5:])
+    older = f"{y - (m <= 5)}-{(m - 6) % 12 + 1:02d}"  # five months ago
+    _month_old_cache(config)
+    cache = CACHE.load_cache("proj", config, "mailing_lists")
+    cache["lists"]["dev@proj.apache.org"].update(
+        active_months={older: 9, THIS_MONTH: 1}, participants_by_month={older: 7, THIS_MONTH: 1})
+    CACHE.save_cache("proj", cache, config, "mailing_lists")
+    monkeypatch.setattr(ML, "_participants_by_month_hybrid", REAL_HYBRID)
+    monkeypatch.setattr(ML, "_request_list_stats", lambda *a, **k: (
+        {**_stats(), "active_months": {older: 9, THIS_MONTH: 2}}, True))
+    dev = ML.collect_mailing_list_stats("proj", config)["active_lists"][0]
+    assert dev["participants_by_month"][older] == 7
+    assert dev["participants_by_month"][THIS_MONTH] > 0
+
+
+# --- new lists ----------------------------------------------------------------------
 
 
 def test_refresh_finds_lists_that_are_new(monkeypatch, config):

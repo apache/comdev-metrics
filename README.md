@@ -54,7 +54,7 @@ uv run pytest -v
 ## What It Does
 
 1. **Fetches** foundation-wide data from projects.apache.org JSON files (committees, rosters, podlings, repositories) and releases from the [ASF release catalog](https://release-catalog.apache.org/project_releases.json)
-2. **Detects** new committers via Whimsy LDAP `createTimestamp`, cross-referenced with project group membership
+2. **Detects** new committers from Whimsy's account creation dates (corrected for accounts created before May 2009), cross-referenced with project group membership
 3. **Detects** roster changes (new committers/PMC members) by diffing committee data between runs
 4. **Discovers** all mailing lists per project via Pony Mail Foal `preferences.json`
 5. **Collects** per-list message stats for a 12-month rolling window (with aggressive caching — past months are never re-fetched)
@@ -78,6 +78,12 @@ Data is aggressively cached to minimize API calls:
 - **Past months are immutable.** Once a month ends, its data can never change in
   the archive or git history. Cached data for completed months is never re-fetched.
 - **Only the current month is refreshed** on each run (since it's still in progress).
+  For mailing lists the previous month is refreshed too, in case mail arrived after the
+  last run.
+- **12-month totals for mailing lists:** distinct participants and threads cannot be added
+  up from single months, so they need a request for the whole window. That request is made
+  once per calendar month for each list. If it fails, the old totals stay and the next run
+  tries again.
 - **New mailing lists** are looked for once per calendar month, so a list created (or used
   again) after a project was first cached appears without `--force-refresh`. If the lookup
   fails, the known lists stay and the next run tries again.
@@ -212,7 +218,7 @@ Options:
 The CLI runs these phases in order:
 
 1. **Repo inventory** — GitHub org listing → `_project_map.json` (only when needed: first run, `--refresh-repos`, or `--force-refresh`)
-2. **Foundation data** — projects.apache.org JSON + Whimsy LDAP new committer dates + roster diffing
+2. **Foundation data** — projects.apache.org JSON + Whimsy account creation dates for new committers + roster diffing
 3. **Mailing lists** — per-project Pony Mail stats (skipped with `--skip-mailing-lists`) + summary file
 4. **Git/VCS activity** — per-project GitHub API or SVN log (skipped with `--skip-git`)
 5. **Activity trend classification** — deterministic QoQ trend analysis → `activity_trends.json`
