@@ -101,6 +101,7 @@ Phase 4: Activity trend classification
 - **Git activity**: `site/data/_cache/git/<project>.json` (per-repo monthly data)
 - Past months are immutable — data cannot change after a month ends
 - Mailing list participant and thread totals for the 12-month window are re-requested once per calendar month
+- New mailing lists are looked for once per calendar month
 - Same-day re-runs skip (cache hit); next-day runs do incremental refresh from last fetch date
 - Incremental refresh overlaps by re-fetching from the fetch date (not day-after) to avoid gaps
 - `--force-refresh` clears all caches

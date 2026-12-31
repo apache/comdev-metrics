@@ -84,6 +84,9 @@ Data is aggressively cached to minimize API calls:
   up from single months, so they need a request for the whole window. That request is made
   once per calendar month for each list. If it fails, the old totals stay and the next run
   tries again.
+- **New mailing lists** are looked for once per calendar month, so a list created (or used
+  again) after a project was first cached appears without `--force-refresh`. If the lookup
+  fails, the known lists stay and the next run tries again.
 - **Same-day re-runs skip** (cache hit) — no redundant API calls during testing.
 - **Cache locations:**
   - Mailing lists: `site/data/_cache/mailing_lists/<project>.json`

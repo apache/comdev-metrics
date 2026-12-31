@@ -41,6 +41,7 @@ REAL_HYBRID = ML._participants_by_month_hybrid
 
 @pytest.fixture(autouse=True)
 def quiet_extras(monkeypatch):
+    monkeypatch.setattr(ML, "_pony_post", _Pony())  # no test may reach lists.apache.org
     monkeypatch.setattr(ML, "_participants_by_month_hybrid", lambda *a, **k: {THIS_MONTH: 2})
     monkeypatch.setattr(ML, "_backfill_missing_participants", lambda *a, **k: 0)
 
@@ -208,16 +209,19 @@ def test_failed_participant_backfill_marks_source_degraded(monkeypatch, config):
 class _Pony:
     """Answers like Pony Mail: a short window has fewer people and threads."""
 
-    def __init__(self, fail=()):
-        self.fail, self.calls = fail, []
+    def __init__(self, lists=("dev",), fail=()):
+        self.lists, self.fail, self.calls = lists, fail, []
 
     def __call__(self, url, payload):
-        key = (payload["list"], payload["d"])
+        key = "preferences" if "preferences" in url else (payload["list"], payload["d"])
         self.calls.append(key)
         if key in self.fail:
             raise ML.httpx.ConnectError("down")
-        short = payload["d"] == "lte=2M"
-        body = {**_stats(), "numparts": 3 if short else 80, "no_threads": 2 if short else 200}
+        if key == "preferences":
+            body = {"lists": {"proj.apache.org": dict.fromkeys(self.lists, 1)}}
+        else:
+            short = payload["d"] == "lte=2M"
+            body = {**_stats(), "numparts": 3 if short else 80, "no_threads": 2 if short else 200}
         return ML.httpx.Response(200, json=body, request=ML.httpx.Request("POST", url))
 
 
@@ -276,3 +280,42 @@ def test_refresh_keeps_participants_of_older_months(monkeypatch, config):
     dev = ML.collect_mailing_list_stats("proj", config)["active_lists"][0]
     assert dev["participants_by_month"][older] == 7
     assert dev["participants_by_month"][THIS_MONTH] > 0
+
+
+# --- new lists ----------------------------------------------------------------------
+
+
+def test_refresh_finds_lists_that_are_new(monkeypatch, config):
+    _month_old_cache(config)
+    monkeypatch.setattr(ML, "_pony_post", _Pony(["dev", "users"]))
+    result = ML.collect_mailing_list_stats("proj", config)
+    assert [x["list_name"] for x in result["active_lists"]] == ["dev", "users"]
+
+
+def test_refresh_keeps_known_lists_when_discovery_fails(monkeypatch, config):
+    _month_old_cache(config)
+    monkeypatch.setattr(ML, "_pony_post", _Pony(["dev"], fail=["preferences"]))
+    result = ML.collect_mailing_list_stats("proj", config)
+    assert [x["list_name"] for x in result["active_lists"]] == ["dev"]
+    assert result["source_status"]["status"] == "degraded"
+
+
+def test_new_lists_are_looked_for_once_a_month(monkeypatch, config):
+    _month_old_cache(config)
+    pony = _Pony(["dev", "users"])
+    monkeypatch.setattr(ML, "_pony_post", pony)
+    ML.collect_mailing_list_stats("proj", config)
+    pony.calls.clear()
+    assert len(_run_next_day(config)["active_lists"]) == 2
+    assert pony.calls == [("dev", "lte=2M"), ("users", "lte=2M")]
+
+
+def test_failed_request_for_a_new_list_is_retried(monkeypatch, config):
+    _month_old_cache(config)
+    monkeypatch.setattr(ML, "_pony_post", _Pony(["dev", "users"], fail=[("users", "lte=13M")]))
+    result = ML.collect_mailing_list_stats("proj", config)
+    assert [x["list_name"] for x in result["active_lists"]] == ["dev"]
+    assert result["source_status"]["status"] == "degraded"
+
+    monkeypatch.setattr(ML, "_pony_post", _Pony(["dev", "users"]))
+    assert len(ML.collect_mailing_list_stats("proj", config)["active_lists"]) == 2
