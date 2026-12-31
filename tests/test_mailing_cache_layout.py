@@ -261,6 +261,33 @@ def test_failed_totals_request_keeps_old_totals_and_retries(monkeypatch, config)
     assert ML.collect_mailing_list_stats("proj", config)["active_lists"][0]["participants"] == 80
 
 
+def test_failed_two_month_request_skips_totals_request(monkeypatch, config):
+    """If the two-month request fails, the 12-month totals request is skipped.
+
+    The cached totals stay as they are and the next run retries.
+    """
+    _month_old_cache(config)
+    pony = _Pony(fail=[("dev", "lte=2M")])
+    monkeypatch.setattr(ML, "_pony_post", pony)
+    result = ML.collect_mailing_list_stats("proj", config)
+    dev = result["active_lists"][0]
+    assert pony.calls == [("dev", "lte=2M")]  # no 12-month request was made
+    assert (dev["participants"], dev["threads"]) == (75, 190)  # cached totals kept
+    assert result["source_status"]["status"] == "degraded"
+    saved = CACHE.load_cache("proj", config, "mailing_lists")
+    assert saved["_fetched_at"] == "2020-01-01"  # next run retries
+    assert "totals_month" not in saved["lists"]["dev@proj.apache.org"]
+
+
+def test_successful_two_month_request_still_refreshes_totals(monkeypatch, config):
+    _month_old_cache(config)
+    pony = _Pony()
+    monkeypatch.setattr(ML, "_pony_post", pony)
+    dev = ML.collect_mailing_list_stats("proj", config)["active_lists"][0]
+    assert pony.calls == [("dev", "lte=2M"), ("dev", "lte=12M")]
+    assert (dev["participants"], dev["threads"]) == (80, 200)
+
+
 def test_refresh_keeps_participants_of_older_months(monkeypatch, config):
     """active_months lists every month, but a 2-month reply has only recent emails."""
     y, m = int(THIS_MONTH[:4]), int(THIS_MONTH[5:])
